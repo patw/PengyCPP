@@ -29,6 +29,9 @@ public:
     explicit ChatHistoryWidget(QWidget* parent = nullptr);
     ~ChatHistoryWidget() override;
     void applyTheme(const Theme& theme, int scale = 100);
+    /// How the sidebar status dot is drawn ("circle" flat or "gel" translucent
+    /// bead). Stored, and re-rendered; safe to call repeatedly.
+    void setStatusDotStyle(const QString& style);
 
     void loadChats(const QJsonArray& chats);
     void addChat(const QString& id, const QString& title);
@@ -49,6 +52,9 @@ public:
     void runSearch();
 
 #ifdef PENGY_UNIT_TEST
+    QPixmap testStatusPixmap() const { return m_statusDot->pixmap(); }
+    QString testStatusDotStyle() const { return m_statusDotStyle; }
+    void testBlinkDot() { blinkDot(); }
     int testChatCount() const { return m_chatList->count(); }
     QString testChatIdAt(int i) const { return m_chatList->item(i)->data(Qt::UserRole).toString(); }
     bool testModelHintHidden() const { return m_modelHint->isHidden(); }
@@ -91,6 +97,8 @@ private:
     void     onSearchEvent(int generation, const QJsonObject& event);
     void     addResultRow(const QJsonObject& result);
     void     onResultClicked(QListWidgetItem* item);
+    void     setStatusDotColor(const QString& color);
+    void     refreshStatusDot();
 
     Theme m_theme;
     int m_scale = 100;
@@ -120,5 +128,8 @@ private:
     QLabel*      m_tokensLabel;
     QTimer*      m_blinkTimer;
     bool         m_dotPhase = true;
+    // Theme color of the drawn status dot; see refreshStatusDot().
+    QString      m_statusColor;
+    QString      m_statusDotStyle = "circle";
     QString      m_currentModel;
 };

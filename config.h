@@ -36,6 +36,8 @@ struct Config {
     int  uiScale             = 100;
     QString themeMode        = "system"; // "system" | "light" | "dark"
     QString themeAccent      = "default"; // default | blue | teal | green | orange | red | pink | purple
+    // How the sidebar status dot is drawn: "circle" (flat) or "gel" (translucent bead).
+    QString statusDotStyle   = "circle";
     QString userAgent        = "PengyAgent/1.0";
     int  llmTimeout          = 300;
     int  toolTimeout         = 300;

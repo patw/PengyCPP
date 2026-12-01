@@ -57,6 +57,7 @@ private:
     QComboBox*  m_uiScale;
     QComboBox*  m_themeMode;
     QComboBox*  m_themeAccent;
+    QComboBox*  m_statusDotStyle;
     QSpinBox*   m_llmTimeout;
     QSpinBox*   m_toolTimeout;
     QSpinBox*   m_toolOutputMax;

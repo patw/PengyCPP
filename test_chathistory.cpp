@@ -17,6 +17,8 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QPushButton>
+#include <QPixmap>
+#include <QImage>
 
 static void requireEqual(int got, int want, const char* label) {
     if (got != want) {
@@ -252,6 +254,46 @@ int main(int argc, char** argv) {
         w.testSearchInput()->clear();
         requireEqual(visible(), QString("s3,s2,s1"), "clearing shows every chat again");
         qunsetenv("PENGY_CONFIG_DIR");
+    }
+
+    // The drawn status dot: ink at the expected logical size per style, and
+    // empty for the blink-off state.
+    auto inkPixels = [](const QPixmap& pm) {
+        QImage img = pm.toImage();
+        int count = 0;
+        for (int y = 0; y < img.height(); y++)
+            for (int x = 0; x < img.width(); x++)
+                if (qAlpha(img.pixel(x, y)) > 8) count++;
+        return count;
+    };
+    {
+        ChatHistoryWidget w;
+        w.setStatusDotStyle("circle");
+        w.setToolRunning(true);
+        QPixmap circlePix = w.testStatusPixmap();
+        requireTrue(!circlePix.isNull(), "circle: pixmap present");
+        requireTrue(circlePix.deviceIndependentSize() == QSize(13, 13), "circle: logical 13x13 at scale 100");
+        requireTrue(inkPixels(circlePix) > 90, "circle: ink filled");
+        requireEqual(w.testStatusDotStyle(), QString("circle"), "style stays circle");
+
+        w.setStatusDotStyle("gel");
+        w.setToolRunning(true);
+        QPixmap gelPix = w.testStatusPixmap();
+        requireTrue(!gelPix.isNull(), "gel: pixmap present");
+        requireTrue(gelPix.deviceIndependentSize() == QSize(13, 13), "gel: logical 13x13 at scale 100");
+        requireTrue(inkPixels(gelPix) > 90, "gel: ink filled");
+        requireEqual(w.testStatusDotStyle(), QString("gel"), "style becomes gel");
+
+        // Unknown style values normalize to the flat circle, never crash.
+        w.setStatusDotStyle("whatever");
+        requireEqual(w.testStatusDotStyle(), QString("circle"), "unknown style normalizes to circle");
+
+        // Blink-off paints nothing; blink-on brings the ink back.
+        w.setThinking(true);
+        w.testBlinkDot();
+        requireTrue(inkPixels(w.testStatusPixmap()) == 0, "blink-off: empty ink");
+        w.testBlinkDot();
+        requireTrue(inkPixels(w.testStatusPixmap()) > 0, "blink-on: ink returns");
     }
 
     std::cout << "All chathistory tests passed." << std::endl;

@@ -89,6 +89,7 @@ QJsonObject Config::toJson() const {
     o["ui_scale"]           = uiScale;
     o["theme_mode"]         = themeMode;
     o["theme_accent"]       = themeAccent;
+    o["status_dot_style"]   = statusDotStyle;
     o["user_agent"]         = userAgent;
     o["llm_timeout"]        = llmTimeout;
     o["tool_timeout"]       = toolTimeout;
@@ -139,6 +140,7 @@ Config Config::fromJson(const QJsonObject& o) {
     if (o.contains("ui_scale"))           c.uiScale           = o["ui_scale"].toInt(100);
     if (o.contains("theme_mode"))         c.themeMode         = o["theme_mode"].toString(c.themeMode);
     if (o.contains("theme_accent"))       c.themeAccent       = o["theme_accent"].toString(c.themeAccent);
+    if (o.contains("status_dot_style"))   c.statusDotStyle    = o["status_dot_style"].toString(c.statusDotStyle);
     if (o.contains("user_agent"))         c.userAgent         = o["user_agent"].toString(c.userAgent);
     if (o.contains("llm_timeout"))        c.llmTimeout        = o["llm_timeout"].toInt(300);
     if (o.contains("tool_timeout"))       c.toolTimeout       = o["tool_timeout"].toInt(300);

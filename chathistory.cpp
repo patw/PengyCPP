@@ -6,6 +6,12 @@
 #include "iconhelper.h"
 #include "chatsearch.h"
 #include <QApplication>
+#include <QScreen>
+#include <QPainterPath>
+#include <QRadialGradient>
+#include <QImage>
+#include <QPainter>
+#include <QPixmap>
 #include <QPointer>
 #include <QResizeEvent>
 #include <QShortcut>
@@ -37,6 +43,93 @@ QString highlightSpans(const QString& text, QList<QPair<int, int>> spans) {
         pos = end;
     }
     return out + text.mid(pos).toHtmlEscaped();
+}
+
+
+// ── Status dot drawing helpers ───────────────────────────────────────
+
+// Blend toward white / black by `amount` (0..1), preserving alpha.
+static QColor blendWithWhite(const QColor& c, double amount) {
+    auto mix = [&](int channel) { return qRound(channel + (255 - channel) * amount); };
+    return QColor(mix(c.red()), mix(c.green()), mix(c.blue()), c.alpha());
+}
+static QColor blendWithBlack(const QColor& c, double amount) {
+    auto mix = [&](int channel) { return qRound(channel * (1.0 - amount)); };
+    return QColor(mix(c.red()), mix(c.green()), mix(c.blue()), c.alpha());
+}
+
+// Scale HSV saturation by `factor`, clamped. Preserves hue/value/alpha.
+static QColor boostSaturation(const QColor& c, double factor) {
+    int h = 0, s = 0, v = 0, a = 0;
+    c.getHsv(&h, &s, &v, &a);
+    s = qMin(255, qRound(s * factor));
+    return QColor::fromHsv(h, s, v, a);
+}
+
+// Chroma gate: only boost saturation when the tint has enough chroma to read
+// as a color at all. A neutral tint (e.g. the grey `muted` indicator) stays
+// neutral -- an ungated boost pushed it into a false blue.
+static QColor gateAndBoost(const QColor& base, double boost) {
+    int mx = qMax(qMax(base.red(), base.green()), base.blue());
+    int mn = qMin(qMin(base.red(), base.green()), base.blue());
+    if (mx - mn <= 40) return base;
+    return boostSaturation(base, boost);
+}
+
+static QColor withAlpha(const QColor& c, int alpha) {
+    QColor x = c;
+    x.setAlpha(alpha);
+    return x;
+}
+
+// Paint the dot as a translucent "gel" bead: a vertical gradient (light gel
+// cap up top, darker bottom edge), a specular glint at the top-left, and a
+// faint bounce highlight along the bottom edge. Parameters are per theme
+// mode: the bead reads systematically paler on a light panel than on dark, so
+// a single set is not honesty. Constants are mine, not the issue's -- the
+// issue only described the design and left the values to the author.
+static void paintGelBead(QPainter* painter, int big, const QColor& base,
+                          const QString& themeMode) {
+    const bool isDark = themeMode != "light";
+    const qreal satBoost    = isDark ? 1.6  : 1.3;
+    const qreal capBoost    = isDark ? 0.30 : 0.18;
+    const qreal bounceBoost = isDark ? 0.22 : 0.15;
+    const int beadAlpha     = isDark ? 238 : 226;
+    const int glintAlpha    = isDark ? 130 : 160;
+    const int bounceAlpha   = isDark ? 26  : 36;
+
+    const QColor tint = gateAndBoost(base, satBoost);
+
+    const qreal m = big * 0.02;   // outer AA margin
+    const QRectF bead(m, m, big - 2*m, big - 2*m);
+
+    QLinearGradient grad(0, bead.top(), 0, bead.bottom());
+    grad.setColorAt(0.0, withAlpha(blendWithWhite(tint, capBoost), beadAlpha));
+    grad.setColorAt(0.55, withAlpha(tint, beadAlpha));
+    grad.setColorAt(1.0, withAlpha(blendWithBlack(tint, bounceBoost), beadAlpha));
+    painter->setBrush(grad);
+    painter->setPen(Qt::NoPen);
+    painter->drawEllipse(bead);
+
+    // Highlights clip to the bead outline so they never bleed past the edge.
+    painter->setClipping(true);
+    QPainterPath beadPath;
+    beadPath.addEllipse(bead);
+    painter->setClipPath(beadPath);
+
+    // Specular glint at the top-left: a soft radial fade, not a box.
+    QRadialGradient glint(big*0.38, big*0.24, big*0.30);
+    glint.setColorAt(0.0, withAlpha(QColor(255, 255, 255), glintAlpha));
+    glint.setColorAt(1.0, withAlpha(QColor(255, 255, 255), 0));
+    painter->setBrush(glint);
+    painter->drawRect(QRectF(0, 0, big, big));
+
+    // Faint bounce along the bottom edge: same idea, very low alpha.
+    QRadialGradient bounce(big*0.5, big*0.84, big*0.32);
+    bounce.setColorAt(0.0, withAlpha(QColor(255, 255, 255), bounceAlpha));
+    bounce.setColorAt(1.0, withAlpha(QColor(255, 255, 255), 0));
+    painter->setBrush(bounce);
+    painter->drawRect(QRectF(0, 0, big, big));
 }
 
 }  // namespace
@@ -148,8 +241,10 @@ void ChatHistoryWidget::setupUi() {
     m_statusLabel->setStyleSheet(QString("font-weight: bold; color: %1;").arg(m_theme["fg"]));
     statusRow->addWidget(m_statusLabel);
 
-    m_statusDot = new QLabel("●");
-    m_statusDot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(m_theme["success_soft"]));
+    // The dot is *drawn*, not a "●" glyph: see refreshStatusDot().
+    m_statusColor = m_theme["success_soft"];
+    m_statusDot = new QLabel;
+    refreshStatusDot();
     statusRow->addWidget(m_statusDot);
 
     m_statusText = new QLabel("Idle");
@@ -250,6 +345,8 @@ QListWidget::item:hover { background-color:%5; }
     applyPengyIcon(m_settingsBtn, "settings", theme, scaledSize(16, scale));
     applyPengyIcon(m_tasksBtn, "tasks", theme, scaledSize(16, scale));
     if (m_statusLabel) m_statusLabel->setStyleSheet(QString("font-weight:bold; color:%1;").arg(theme["fg"]));
+    // The dot's diameter is derived from the scale, so a scale change must redraw it.
+    refreshStatusDot();
     for (QLabel* label : {m_statusText, m_modelLabel, m_effortLabel, m_tokensLabel, m_rateLabel}) {
         if (label) label->setStyleSheet(QString("color:%1;").arg(theme["fg"]));
     }
@@ -502,12 +599,12 @@ void ChatHistoryWidget::onResultClicked(QListWidgetItem* item) {
 void ChatHistoryWidget::setThinking(bool thinking) {
     if (thinking) {
         m_dotPhase = true;
-        m_statusDot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(m_theme["danger"]));
+        setStatusDotColor(m_theme["danger"]);
         m_statusText->setText("Thinking…");
         m_blinkTimer->start();
     } else {
         m_blinkTimer->stop();
-        m_statusDot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(m_theme["success_soft"]));
+        setStatusDotColor(m_theme["success_soft"]);
         m_statusText->setText("Idle");
     }
 }
@@ -515,7 +612,7 @@ void ChatHistoryWidget::setThinking(bool thinking) {
 void ChatHistoryWidget::setToolRunning(bool running) {
     if (running) {
         m_blinkTimer->stop();
-        m_statusDot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(m_theme["running"]));
+        setStatusDotColor(m_theme["running"]);
         m_statusText->setText("Running Tool…");
         // Force an immediate repaint so the orange dot is visible before
         // the caller unblocks the worker thread — otherwise the dot can
@@ -523,7 +620,7 @@ void ChatHistoryWidget::setToolRunning(bool running) {
         m_statusDot->repaint();
     } else {
         m_dotPhase = true;
-        m_statusDot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(m_theme["danger"]));
+        setStatusDotColor(m_theme["danger"]);
         m_statusText->setText("Thinking…");
         m_blinkTimer->start();
     }
@@ -533,14 +630,74 @@ void ChatHistoryWidget::setRetrying(const QString& text) {
     // Transient status while the LLM backs off and retries (429/529). Not
     // blinking and not "Running Tool…": this is a network backoff pause.
     m_blinkTimer->stop();
-    m_statusDot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(m_theme["muted"]));
+    setStatusDotColor(m_theme["muted"]);
     m_statusText->setText(text);
 }
 
 void ChatHistoryWidget::blinkDot() {
     m_dotPhase = !m_dotPhase;
-    QString color = m_dotPhase ? m_theme["danger"] : "transparent";
-    m_statusDot->setStyleSheet(QString("color: %1; font-size: 14px;").arg(color));
+    setStatusDotColor(m_dotPhase ? m_theme["danger"] : QStringLiteral("transparent"));
+}
+
+// The sidebar status indicator was a QLabel of "●" at a hardcoded 14px, which
+// a Nerd Font UI shrank to a two-pixel speck, and which ignored both ui_scale and
+// the device pixel ratio. It is now *drawn*: sized from scaledSize(), tinted from
+// the theme color, and rendered into a 4x supersampled buffer that is scaled back
+// down with a smooth filter, so the edge is a clean arc at any DPI rather than the
+// stair-stepped edge a flat 1x fill produces. It stays transparent in the
+// blink-off state.
+void ChatHistoryWidget::refreshStatusDot() {
+    if (!m_statusDot) return;
+    const int diameter = scaledSize(13, m_scale);
+    // Prefer the widget's own DPR; fall back to the primary screen so the
+    // first render (before the widget has a parent, during setupUi) is still
+    // drawn at the real display density instead of 1x.
+    QScreen* scr = this->screen();
+    const qreal dpr = scr ? devicePixelRatioF()
+        : (QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->devicePixelRatio() : 1.0);
+    const int px = qMax(1, qRound(diameter * dpr));
+
+    QPixmap pm(px, px);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+
+    const QColor base(m_statusColor);
+    // The blink-off state passes "transparent"; leave the slot empty there.
+    if (base.isValid() && base.alpha() > 0) {
+        // Render 4x oversized, then scale down smoothly: a crisp arc even on a
+        // 1x display, where a flat 1x fill would show the blocky staircase.
+        const qreal ss = 4.0;
+        const int big = qMax(px, qRound(px * ss));
+        QImage buf(big, big, QImage::Format_ARGB32_Premultiplied);
+        buf.fill(Qt::transparent);
+        QPainter painter(&buf);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(Qt::NoPen);
+        if (m_statusDotStyle == QLatin1String("gel")) {
+            paintGelBead(&painter, big, base, m_theme["mode"]);
+        } else {
+            painter.setBrush(base);
+            const qreal m = big * 0.02;              // outer AA margin
+            painter.drawEllipse(QRectF(m, m, big - 2*m, big - 2*m));
+        }
+        painter.end();
+
+        pm = QPixmap::fromImage(
+            buf.scaled(px, px, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        pm.setDevicePixelRatio(dpr);
+    }
+    m_statusDot->setPixmap(pm);
+}
+
+void ChatHistoryWidget::setStatusDotColor(const QString& color) {
+    m_statusColor = color;
+    refreshStatusDot();
+}
+
+void ChatHistoryWidget::setStatusDotStyle(const QString& style) {
+    m_statusDotStyle = (style == QLatin1String("gel")) ? QStringLiteral("gel")
+                                                        : QStringLiteral("circle");
+    refreshStatusDot();
 }
 
 void ChatHistoryWidget::setModels(const QStringList& models, const QString& current) {

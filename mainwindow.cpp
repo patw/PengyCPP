@@ -112,6 +112,7 @@ void MainWindow::setupUi() {
     // Left sidebar
     auto* leftSplitter = new QSplitter(Qt::Vertical);
     m_chatHistory = new ChatHistoryWidget;
+    m_chatHistory->setStatusDotStyle(m_config.statusDotStyle);
     connect(m_chatHistory, &ChatHistoryWidget::chatSelected,     this, &MainWindow::loadChat);
     connect(m_chatHistory, &ChatHistoryWidget::newChatRequested, this, &MainWindow::createNewChat);
     connect(m_chatHistory, &ChatHistoryWidget::settingsRequested,this, &MainWindow::openSettings);
@@ -635,6 +636,8 @@ void MainWindow::openSettings() {
     if (dlg.exec() == QDialog::Accepted) {
         m_config = dlg.config();
         configSave(m_config);
+        if (m_chatHistory)
+            m_chatHistory->setStatusDotStyle(m_config.statusDotStyle);
         applyTheme();
         Tools::setUserAgent(m_config.userAgent);
         Tools::setTimeout(m_config.toolTimeout);
