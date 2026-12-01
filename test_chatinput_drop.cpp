@@ -1,6 +1,7 @@
-// Standalone regression test for the desktop composer's file-drop path.
+// Standalone regression test for desktop composer paste and file drops.
 #include "chatinput.h"
 #include <QApplication>
+#include <QClipboard>
 #include <QDir>
 #include <QDropEvent>
 #include <QDragEnterEvent>
@@ -29,8 +30,47 @@ static bool drop(InputEdit* edit, const QList<QUrl>& urls) {
     return event.isAccepted();
 }
 
+static void checkPaste() {
+    InputEdit edit;
+    auto* clipboard = QApplication::clipboard();
+    for (bool hasPlainText : {true, false}) {
+        edit.setPlainText("replace me");
+        edit.selectAll();
+        auto* mime = new QMimeData;
+        mime->setHtml("<b style=\"color: red\">hello</b><br><i>world</i>");
+        if (hasPlainText) mime->setText("hello\n  world");
+        clipboard->setMimeData(mime);
+        check(edit.canPaste(), "formatted clipboard text can be pasted");
+        edit.paste();
+        check(edit.toPlainText() == (hasPlainText ? "hello\n  world" : "hello\nworld"),
+              "paste prefers plain text or converts HTML-only content");
+        check(!edit.currentCharFormat().fontItalic(), "paste does not import italics");
+        auto cursor = edit.textCursor();
+        cursor.setPosition(1);
+        check(!cursor.charFormat().hasProperty(QTextFormat::ForegroundBrush),
+              "paste does not import a text color");
+    }
+
+    QString path;
+    QObject::connect(&edit, &InputEdit::imagePasted, &edit,
+                     [&](const QString& pasted) { path = pasted; });
+    edit.setPlainText("draft");
+    auto* mime = new QMimeData;
+    QImage image(4, 4, QImage::Format_RGB32);
+    image.fill(0x3366FF);
+    mime->setImageData(image);
+    clipboard->setMimeData(mime);
+    check(edit.canPaste(), "clipboard image can be pasted");
+    edit.paste();
+    check(!path.isEmpty() && !QImage(path).isNull(), "pasted image saved as attachment");
+    QFile::remove(path);
+    check(edit.toPlainText() == "draft", "pasted image leaves draft alone");
+    clipboard->clear();
+}
+
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
+    checkPaste();
     QTemporaryDir dir;
     check(dir.isValid(), "temporary directory");
     const QString text = dir.filePath("notes.md");

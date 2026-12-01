@@ -14,6 +14,7 @@
 #include <QFile>
 #include <QStandardPaths>
 #include <QTextCursor>
+#include <QTextDocumentFragment>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDragMoveEvent>
@@ -100,6 +101,7 @@ InputEdit::InputEdit(QWidget* parent) : QTextEdit(parent) {
     font.setPointSize(10);
     setFont(font);
     setPlaceholderText("Type a message... (Enter to send, Shift+Enter for new line)");
+    setAcceptRichText(false);
     setAcceptDrops(true);
     applyTheme(makeTheme("system", "default"), 100);
     installEventFilter(this);
@@ -137,14 +139,21 @@ void InputEdit::resizeEvent(QResizeEvent* event) {
     autoSize();
 }
 
+bool InputEdit::canInsertFromMimeData(const QMimeData* source) const {
+    return source && (source->hasImage() || source->hasHtml() || QTextEdit::canInsertFromMimeData(source));
+}
+
 void InputEdit::insertFromMimeData(const QMimeData* source) {
     const QString path = imageFromMime(source);
     if (!path.isEmpty()) {
         emit imagePasted(path);
         return;
     }
-    // Fall back to normal text paste
-    QTextEdit::insertFromMimeData(source);
+    if (source && source->hasHtml() && !source->hasText()) {
+        insertPlainText(QTextDocumentFragment::fromHtml(source->html()).toPlainText());
+    } else {
+        QTextEdit::insertFromMimeData(source);
+    }
 }
 
 void InputEdit::setFileDragging(bool active) {
