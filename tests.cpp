@@ -5525,6 +5525,20 @@ private slots:
         QVERIFY(events.last()["message"].toString().contains("Cannot translate pictures"));
     }
 
+    void providerMessagesStripSharedTranscriptTimestamps() {
+        const QJsonArray history{
+            QJsonObject{{"role", "user"}, {"content", "hello"}, {"ts", "2026-12-01T09:30:00"}},
+            QJsonObject{{"role", "assistant"}, {"content", "hi"}, {"ts", "2026-12-01T09:30:04"}},
+        };
+        const QJsonArray expected{
+            QJsonObject{{"role", "user"}, {"content", "hello"}},
+            QJsonObject{{"role", "assistant"}, {"content", "hi"}},
+        };
+        QCOMPARE(messagesForProvider(history, 0, 4096, 4.5, 85), expected);
+        QCOMPARE(history[0].toObject()["ts"].toString(), QString("2026-12-01T09:30:00"));
+        QCOMPARE(history[1].toObject()["ts"].toString(), QString("2026-12-01T09:30:04"));
+    }
+
     void unparseableToolCallArgumentsAreRepairedForTheProvider() {
         // A length-capped generation: the stored arguments object simply stops.
         const QString broken = QStringLiteral(

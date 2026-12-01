@@ -98,6 +98,7 @@ QJsonArray messagesForProvider(const QJsonArray& persisted, int keepTurns,
         QJsonObject msg = persisted[i].toObject();
         const QJsonArray refs = msg["attachments"].toArray();
         msg.remove("attachments");
+        msg.remove("ts");  // Local transcript metadata from shared chat files.
 
         if (msg["role"].toString() == "user" && retained.contains(i) && !refs.isEmpty()) {
             QJsonArray parts;
