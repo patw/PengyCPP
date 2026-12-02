@@ -21,12 +21,15 @@ class ChatView;
 class ChatInputWidget;
 class ChatWorker;
 class QDialog;
+class QStackedWidget;
 
 /// Per-tab state for a single chat.
 struct TabSession {
     QJsonObject chat;
     ChatView*   chatView = nullptr;
     ChatWorker* worker   = nullptr;
+    /// This tab's own draft composer, owned by m_composerStack.
+    ChatInputWidget* chatInput = nullptr;
     bool        toolsApprovedForSession = false; // Memory-only; never saved to chat/config.
     bool        thinking      = false;
     bool        toolRunning   = false;
@@ -86,6 +89,10 @@ private:
     void installTabCloseButton(int index);
     void onTabChanged(int index);
     TabSession* tabForChat(const QString& chatId);
+    ChatInputWidget* composerFor(TabSession* session) const;
+    ChatInputWidget* activeComposer() const;
+    void buildComposerFor(TabSession* session);
+    void destroyComposerFor(TabSession* session);
     void saveOpenTabs();
     void updateTabTitle(TabSession* session);
     QColor tabStatusColor(TabSession* session) const;
@@ -131,7 +138,8 @@ private:
 
     ChatHistoryWidget* m_chatHistory;
     QTabWidget*        m_tabWidget;
-    ChatInputWidget*   m_chatInput;
+    QStackedWidget*    m_composerStack;
+    ChatInputWidget*   m_chatInput; // placeholder/current composer compatibility pointer
     QPushButton*       m_stopBtn;
     QPushButton*       m_redactBtn;
 

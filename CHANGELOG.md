@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.16.4 — 2026-12-02
+
+- **Every chat tab keeps its own composer.** Draft text, attachments and queue strips are tab-local; switching tabs restores the draft, and a new tab starts empty. Sending, queue recall/release and window-wide drops route to the correct chat. Unsent drafts remain memory-only and are not saved to chats/settings. Adapted from kodekrash's [per-tab-composer branch](https://github.com/kodekrash/PengyR/tree/per-tab-composer); credit to kodekrash.
+
 ## v1.16.3 — 2026-12-02
 
 - **Each chat tab shows its own live status dot.** Green means idle, red means thinking, and orange means a tool is running; a tooltip spells out the state. The sidebar and tabs use one shared status-dot painter and the configured circle/gel style. Background tabs retain independent states, and the old `●` title prefix is removed. Adapted from kodekrash's [PengyR tab-status-dots branch](https://github.com/kodekrash/PengyR/tree/tab-status-dots) (commits `a2a3506` and `bfb9bd7`); credit to kodekrash.

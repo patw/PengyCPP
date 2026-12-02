@@ -18,6 +18,7 @@
 #include "iconhelper.h"
 #include "statusdot.h"
 #include <QTabBar>
+#include <QStackedWidget>
 #include <QToolButton>
 #include "config.h"
 #include "chatmanager.h"
@@ -62,8 +63,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     // context window configured for the model in play.
     const qulonglong window = m_config.contextWindows.value(m_config.model)
                                   .toVariant().toULongLong();
-    m_chatInput->setEmbedBudgetBytes(ChatInputWidget::embedBudgetForContext(
-        window ? window : m_config.contextWindow));
 
     Tools::setUserAgent(m_config.userAgent);
     Tools::setTimeout(m_config.toolTimeout);
@@ -141,21 +140,14 @@ void MainWindow::setupUi() {
     connect(m_tabWidget, &QTabWidget::currentChanged,    this, &MainWindow::onTabChanged);
     rightSplitter->addWidget(m_tabWidget);
 
-    // Input row
+    // Input row: each tab gets a composer; the stack displays the active one.
     auto* inputRow = new QWidget;
     auto* inputLayout = new QHBoxLayout(inputRow);
     inputLayout->setContentsMargins(8, 4, 8, 4);
-    m_chatInput = new ChatInputWidget;
-    connect(m_chatInput, &ChatInputWidget::messageSent, this, &MainWindow::sendMessage);
-    connect(m_chatInput, &ChatInputWidget::queueRecallRequested, this, [this](int direction) {
-        TabSession* active = tabForChat(m_activeChatId);
-        if (active) recallQueued(active, direction);
-    });
-    connect(m_chatInput, &ChatInputWidget::emptySubmit, this, [this] {
-        TabSession* active = tabForChat(m_activeChatId);
-        if (active && !sessionBusy(active)) releaseQueued(active);
-    });
-    inputLayout->addWidget(m_chatInput);
+    m_composerStack = new QStackedWidget;
+    m_chatInput = new ChatInputWidget; // placeholder before the first tab
+    m_composerStack->addWidget(m_chatInput);
+    inputLayout->addWidget(m_composerStack);
 
     m_redactBtn = new QPushButton("Redact");
     m_redactBtn->setFixedHeight(scaledSize(32, m_runtimeUiScale));
@@ -198,8 +190,9 @@ void MainWindow::setupUi() {
 // ── Window-wide drag & drop ────────────────────────────────────────
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
-    if (m_chatInput && ChatInputWidget::canAcceptDrag(event->mimeData())) {
-        m_chatInput->showDropCue(true);
+    ChatInputWidget* composer = activeComposer();
+    if (composer && ChatInputWidget::canAcceptDrag(event->mimeData())) {
+        composer->showDropCue(true);
         event->acceptProposedAction();
     } else {
         event->ignore();
@@ -207,20 +200,22 @@ void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
 }
 
 void MainWindow::dragMoveEvent(QDragMoveEvent* event) {
-    if (m_chatInput && ChatInputWidget::canAcceptDrag(event->mimeData()))
+    ChatInputWidget* composer = activeComposer();
+    if (composer && ChatInputWidget::canAcceptDrag(event->mimeData()))
         event->acceptProposedAction();
     else
         event->ignore();
 }
 
 void MainWindow::dragLeaveEvent(QDragLeaveEvent* event) {
-    if (m_chatInput) m_chatInput->showDropCue(false);
+    if (ChatInputWidget* composer = activeComposer()) composer->showDropCue(false);
     event->accept();
 }
 
 void MainWindow::dropEvent(QDropEvent* event) {
-    if (m_chatInput) m_chatInput->showDropCue(false);
-    if (m_chatInput && m_chatInput->handleDrop(event->mimeData()))
+    ChatInputWidget* composer = activeComposer();
+    if (composer) composer->showDropCue(false);
+    if (composer && composer->handleDrop(event->mimeData()))
         event->acceptProposedAction();
     else
         event->ignore();
@@ -232,7 +227,9 @@ void MainWindow::applyTheme() {
     Theme theme = makeTheme(m_config.themeMode, m_config.themeAccent);
     qApp->setFont(scaledSystemFont(m_runtimeUiScale));
     qApp->setStyleSheet(appStyleSheet(theme, m_runtimeUiScale));
-    if (m_chatInput) m_chatInput->applyTheme(theme, m_runtimeUiScale);
+    for (auto& session : m_openTabs)
+        if (session.chatInput) session.chatInput->applyTheme(theme, m_runtimeUiScale);
+    if (m_chatInput && m_openTabs.isEmpty()) m_chatInput->applyTheme(theme, m_runtimeUiScale);
     if (m_chatHistory) m_chatHistory->applyTheme(theme, m_runtimeUiScale);
     refreshAllTabDots();
     if (m_redactBtn) {
@@ -344,6 +341,7 @@ TabSession* MainWindow::addTab(const QJsonObject& chat, bool switchTo) {
     m_openTabs[chatId] = session;
 
     QString title = chat["title"].toString("New Chat").left(30);
+    buildComposerFor(&m_openTabs[chatId]);
     int idx = m_tabWidget->addTab(chatView, title);
     installTabCloseButton(idx);
     refreshTabDot(&m_openTabs[chatId]);
@@ -409,6 +407,7 @@ void MainWindow::closeTab(int index) {
     }
 
     m_tabWidget->removeTab(index);
+    destroyComposerFor(&m_openTabs[chatId]);
     m_openTabs.remove(chatId);
 
     saveOpenTabs();
@@ -425,6 +424,8 @@ void MainWindow::onTabChanged(int index) {
         if (it->chatView == w) {
             m_activeChatId = it.key();
             m_chatHistory->selectChatById(it.key());
+            if (it->chatInput)
+                m_composerStack->setCurrentWidget(it->chatInput);
             updateQuickSettingsFor(&it.value());
             m_stopBtn->setVisible(it->thinking);
             refreshQueueUi(&it.value());
@@ -436,6 +437,50 @@ void MainWindow::onTabChanged(int index) {
 TabSession* MainWindow::tabForChat(const QString& chatId) {
     auto it = m_openTabs.find(chatId);
     return (it != m_openTabs.end()) ? &it.value() : nullptr;
+}
+
+ChatInputWidget* MainWindow::composerFor(TabSession* session) const {
+    return session ? session->chatInput : nullptr;
+}
+
+ChatInputWidget* MainWindow::activeComposer() const {
+    auto it = m_openTabs.constFind(m_activeChatId);
+    return it == m_openTabs.cend() ? nullptr : it->chatInput;
+}
+
+void MainWindow::buildComposerFor(TabSession* session) {
+    if (!session || !m_composerStack || session->chatInput) return;
+    const QString chatId = session->chat["id"].toString();
+    auto* composer = new ChatInputWidget;
+    connect(composer, &ChatInputWidget::messageSent, this,
+            [this, chatId](const QString& text, const QStringList& images) {
+                if (m_activeChatId == chatId) sendMessage(text, images);
+            });
+    connect(composer, &ChatInputWidget::queueRecallRequested, this,
+            [this, chatId](int direction) {
+                if (TabSession* current = tabForChat(chatId)) recallQueued(current, direction);
+            });
+    connect(composer, &ChatInputWidget::emptySubmit, this, [this, chatId] {
+        if (TabSession* current = tabForChat(chatId))
+            if (!sessionBusy(current)) releaseQueued(current);
+    });
+    const qulonglong window = m_config.contextWindows.value(m_config.model)
+                                  .toVariant().toULongLong();
+    composer->setEmbedBudgetBytes(ChatInputWidget::embedBudgetForContext(
+        window ? window : m_config.contextWindow));
+    const Theme theme = makeTheme(m_config.themeMode, m_config.themeAccent);
+    composer->applyTheme(theme, m_runtimeUiScale);
+    composer->setQueueState(session->queue.previews(), session->queue.held(), sessionBusy(session));
+    session->chatInput = composer;
+    m_composerStack->addWidget(composer);
+}
+
+void MainWindow::destroyComposerFor(TabSession* session) {
+    if (!session || !session->chatInput || !m_composerStack) return;
+    ChatInputWidget* composer = session->chatInput;
+    session->chatInput = nullptr;
+    m_composerStack->removeWidget(composer);
+    composer->deleteLater();
 }
 
 void MainWindow::saveOpenTabs() {
@@ -506,6 +551,7 @@ void MainWindow::loadIntoNewTab(const QString& chatId) {
                     break;
                 }
             }
+            destroyComposerFor(&m_openTabs[onlyId]);
             m_openTabs.remove(onlyId);
         }
     }
@@ -628,6 +674,7 @@ void MainWindow::deleteChat(const QString& chatId) {
                 break;
             }
         }
+        destroyComposerFor(&m_openTabs[chatId]);
         m_openTabs.remove(chatId);
     }
 
@@ -849,12 +896,9 @@ void MainWindow::enqueueForTurn(TabSession* session, const QString& text,
 }
 
 void MainWindow::refreshQueueUi(TabSession* session) {
-    // One composer is shared by every tab, so only the active tab's queue is on
-    // screen; the others refresh when they become active (onTabChanged).
-    if (!session || session != tabForChat(m_activeChatId)) return;
-    if (!m_chatInput) return;  // tab bookkeeping can run before setupUi() builds it
-    m_chatInput->setQueueState(session->queue.previews(), session->queue.held(),
-                               sessionBusy(session));
+    if (!session || !session->chatInput) return;
+    session->chatInput->setQueueState(session->queue.previews(), session->queue.held(),
+                                      sessionBusy(session));
 }
 
 // Send the oldest queued message. Callers check that the tab is idle first: a
@@ -872,13 +916,14 @@ void MainWindow::releaseQueued(TabSession* session) {
 // the oldest. The entry leaves the queue while it is being edited, so pressing
 // Enter re-queues it (while the turn runs) and nothing is ever sent twice.
 void MainWindow::recallQueued(TabSession* session, int direction) {
-    if (!session || session->queue.isEmpty()) return;
-    if (!m_chatInput->composerEmpty()) return;
+    if (!session || session->queue.isEmpty() || !session->chatInput) return;
+    ChatInputWidget* composer = session->chatInput;
+    if (!composer->composerEmpty()) return;
     const QueuedMessage item = direction < 0 ? session->queue.takeNewest()
                                              : session->queue.takeOldest();
     if (item.text.isEmpty() && item.images.isEmpty()) return;
-    m_chatInput->setComposerText(item.text);
-    if (!item.images.isEmpty()) m_chatInput->attachPaths(item.images);
+    composer->setComposerText(item.text);
+    if (!item.images.isEmpty()) composer->attachPaths(item.images);
     refreshQueueUi(session);
 }
 
