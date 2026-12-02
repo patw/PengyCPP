@@ -16,6 +16,7 @@
 #include "chattitle.h"
 #include "themehelper.h"
 #include "iconhelper.h"
+#include "statusdot.h"
 #include <QTabBar>
 #include <QToolButton>
 #include "config.h"
@@ -233,6 +234,7 @@ void MainWindow::applyTheme() {
     qApp->setStyleSheet(appStyleSheet(theme, m_runtimeUiScale));
     if (m_chatInput) m_chatInput->applyTheme(theme, m_runtimeUiScale);
     if (m_chatHistory) m_chatHistory->applyTheme(theme, m_runtimeUiScale);
+    refreshAllTabDots();
     if (m_redactBtn) {
         m_redactBtn->setFixedHeight(scaledSize(32, m_runtimeUiScale));
         applyPengyIcon(m_redactBtn, "delete", theme, 16, "muted", "danger");
@@ -344,6 +346,7 @@ TabSession* MainWindow::addTab(const QJsonObject& chat, bool switchTo) {
     QString title = chat["title"].toString("New Chat").left(30);
     int idx = m_tabWidget->addTab(chatView, title);
     installTabCloseButton(idx);
+    refreshTabDot(&m_openTabs[chatId]);
 
     if (switchTo)
         m_tabWidget->setCurrentIndex(idx);
@@ -444,15 +447,46 @@ void MainWindow::saveOpenTabs() {
 }
 
 void MainWindow::updateTabTitle(TabSession* session) {
-    QString base = session->chat["title"].toString("New Chat").left(30);
-    QString prefix = session->thinking ? "● " : "";
-
+    const QString base = session->chat["title"].toString("New Chat").left(30);
     for (int i = 0; i < m_tabWidget->count(); ++i) {
         if (m_tabWidget->widget(i) == session->chatView) {
-            m_tabWidget->setTabText(i, prefix + base);
+            m_tabWidget->setTabText(i, base);
+            refreshTabDot(session);
             return;
         }
     }
+}
+
+QColor MainWindow::tabStatusColor(TabSession* session) const {
+    const Theme theme = makeTheme(m_config.themeMode, m_config.themeAccent);
+    if (session && session->toolRunning) return QColor(theme["running"]);
+    if (session && session->thinking) return QColor(theme["danger"]);
+    return QColor(theme["success_soft"]);
+}
+
+QString MainWindow::tabStatusTooltip(TabSession* session) const {
+    const QString state = !session ? QStringLiteral("Idle")
+        : session->toolRunning ? QStringLiteral("Running Tool…")
+        : session->thinking ? QStringLiteral("Thinking…") : QStringLiteral("Idle");
+    return QString("%1 — %2").arg(session ? session->chat["title"].toString("New Chat") : QStringLiteral("Chat"), state);
+}
+
+void MainWindow::refreshTabDot(TabSession* session) {
+    if (!session) return;
+    for (int i = 0; i < m_tabWidget->count(); ++i) {
+        if (m_tabWidget->widget(i) != session->chatView) continue;
+        const Theme theme = makeTheme(m_config.themeMode, m_config.themeAccent);
+        const QPixmap pm = PengyStatusDot::render(scaledSize(13, m_runtimeUiScale),
+            PengyStatusDot::devicePixelRatioFor(m_tabWidget), tabStatusColor(session),
+            m_chatHistory->statusDotStyle(), theme["mode"]);
+        m_tabWidget->setTabIcon(i, PengyStatusDot::fixedIcon(pm));
+        m_tabWidget->setTabToolTip(i, tabStatusTooltip(session));
+        return;
+    }
+}
+
+void MainWindow::refreshAllTabDots() {
+    for (auto it = m_openTabs.begin(); it != m_openTabs.end(); ++it) refreshTabDot(&it.value());
 }
 
 void MainWindow::loadIntoNewTab(const QString& chatId) {

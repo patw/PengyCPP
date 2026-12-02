@@ -45,6 +45,7 @@ public:
     void setThinking(bool thinking);
     void setToolRunning(bool running);
     void setRetrying(const QString& text);
+    QString statusDotStyle() const { return m_statusDotStyle; }
 
     // Ctrl+K: put the cursor in the search box.
     void focusSearch();

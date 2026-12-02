@@ -1,6 +1,8 @@
 #pragma once
 #include "config.h"
 #include <QMainWindow>
+#include <QColor>
+#include <QPixmap>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QTimer>
@@ -86,6 +88,10 @@ private:
     TabSession* tabForChat(const QString& chatId);
     void saveOpenTabs();
     void updateTabTitle(TabSession* session);
+    QColor tabStatusColor(TabSession* session) const;
+    QString tabStatusTooltip(TabSession* session) const;
+    void refreshTabDot(TabSession* session);
+    void refreshAllTabDots();
     void loadIntoNewTab(const QString& chatId);
 
     // ── Message helpers ───────────────────────────────────────────

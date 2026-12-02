@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.16.3 — 2026-12-02
+
+- **Each chat tab shows its own live status dot.** Green means idle, red means thinking, and orange means a tool is running; a tooltip spells out the state. The sidebar and tabs use one shared status-dot painter and the configured circle/gel style. Background tabs retain independent states, and the old `●` title prefix is removed. Adapted from kodekrash's [PengyR tab-status-dots branch](https://github.com/kodekrash/PengyR/tree/tab-status-dots) (commits `a2a3506` and `bfb9bd7`); credit to kodekrash.
+
 ## v1.16.2 — 2026-12-01
 
 - **The sidebar status dot is drawn, not a 14px glyph -- and can be a gel bead.** The indicator was a `●` glyph hardcoded at 14 px with no `ui_scale` or device-pixel-ratio handling: measured on the app's own UI font it left only ~3 px of ink in a 13 px slot, and no amount of fontconfig can fix a hardcoded diameter. It is now a drawn shape: diameter 13 px at 100 % scale (derived from `scaledSize`), drawn at the viewport's device pixel ratio into a 4x supersampled buffer with antialiasing, transparent in the blink-off state. New Settings → UI > "Status dot": **Flat circle** (the default, what ships) or a **Gel bead** -- a translucent bead, vertical gradient, top-left glint and a faint bounce highlight, with the saturation boost gated on chroma so a neutral (grey) indicator stays neutral. Applied live; persisted as `status_dot_style` in config.
