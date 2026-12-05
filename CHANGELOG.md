@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Docs: using Claude directly, without a proxy.** `docs/api-compatibility.md` documents Anthropic's OpenAI-compatible endpoint (`https://api.anthropic.com/v1`, verified 2026-12-05 against their compatibility docs): what works (chat, streaming, tools, vision), what is ignored (`reasoning_effort`, image `detail`, ...), what 400s, and what needs `openai-proxy` instead (prompt caching, thinking, PDFs, citations, Responses API). Pengy's own defaults trip none of the 400 cases. No code change.
+
 ## v1.16.4 — 2026-12-02
 
 - **Every chat tab keeps its own composer.** Draft text, attachments and queue strips are tab-local; switching tabs restores the draft, and a new tab starts empty. Sending, queue recall/release and window-wide drops route to the correct chat. Unsent drafts remain memory-only and are not saved to chats/settings. Adapted from kodekrash's [per-tab-composer branch](https://github.com/kodekrash/PengyR/tree/per-tab-composer); credit to kodekrash.

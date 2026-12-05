@@ -15,6 +15,7 @@ Pengy works with any OpenAI-compatible API. Here are the providers and configura
 | **Groq** | `https://api.groq.com/openai/v1` | ✅ | Fast inference. Tested with llama3, mixtral, gemma, llama vision |
 | **Fireworks AI** | `https://api.fireworks.ai/inference/v1` | ✅ | OpenAI-compatible. Tool calling, vision, fine-tuning. Supports MCP |
 | **Together AI** | `https://api.together.xyz/v1` | ✅ | OpenAI-compatible. Chat, vision, images, embeddings, speech |
+| **Anthropic (direct)** | `https://api.anthropic.com/v1` | ✅ | OpenAI-compatible layer on the Claude API: chat, streaming, tools, vision. No prompt caching or thinking. See "Using Claude directly" below |
 
 ## Feature support by provider
 
@@ -26,6 +27,43 @@ Pengy works with any OpenAI-compatible API. Here are the providers and configura
 | Model discovery | ✅ | ✅ | ❌ | ✅ | ⚠️ | ✅ | ✅ | ✅ | ✅ |
 | Reasoning effort | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
 | Vision/images | ✅ | ✅ | ⚠️ model-dep. | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+## Using Claude directly, without a proxy
+
+Pengy speaks the OpenAI chat completions wire format only. That is still enough
+to use Claude directly: Anthropic ships an OpenAI-compatible layer on its own
+API, so no translation proxy is required. Pengy does **not** speak the native
+Anthropic Messages format, and the OpenAI Responses API is likewise reachable
+only through a proxy.
+
+Setup (verified 2026-12-05 against Anthropic's
+[OpenAI SDK compatibility docs](https://docs.anthropic.com/en/docs/cli-sdks-libraries/libraries/openai-sdk)):
+
+- **Base URL:** `https://api.anthropic.com/v1`
+- **API key:** your Anthropic API key (sent as a Bearer token)
+- **Model:** any Claude model id
+
+What the compatibility layer supports:
+
+| | |
+|---|---|
+| ✅ Fully supported | Chat, streaming, tool calling (`parallel_tool_calls` included), vision (`image_url` parts) |
+| ⚠️ Silently ignored | `reasoning_effort`, image `detail`, function `strict`, `seed`, `logit_bias`, and most other OpenAI-only fields |
+| ❌ Returns 400 | `response_format` other than `json_schema` with `strict: true`; `input_audio`/`file` content parts; setting both `temperature` and `top_p`; forced `tool_choice` (`"required"` or a named function) on some newer models |
+| ✖ Not available | Prompt caching, extended/preserved thinking, PDF processing, citations |
+
+None of the ❌ cases is a Pengy default: Pengy sends `tool_choice: "auto"`,
+sends no `temperature`/`top_p`/`response_format`, and only sends
+`reasoning_effort` when you configure it (which the compatibility layer
+ignores). So Pengy works against this endpoint out of the box, including tool
+calling and image attachments.
+
+If you need the features marked ✖ (prompt caching, thinking, PDFs), reach
+Claude through `openai-proxy` instead: it translates chat completions to the
+native Anthropic Messages API, where those features exist. The same is true in
+reverse for OpenAI's Responses API. Gateway services in the table above
+(OpenRouter, Fireworks, Together) also serve Claude models over plain chat
+completions if you prefer not to run anything yourself.
 
 ## Setting up a local endpoint
 
