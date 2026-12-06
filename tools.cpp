@@ -2380,14 +2380,39 @@ QString runPowershellWith(const QString& exe, const QJsonObject& args,
     if (!cwd.isEmpty() && !QFileInfo(cwd).isDir())
         return "Error: cwd not found or not a directory: " + cwd;
 
-    QTemporaryFile script;
-    script.setFileTemplate(QDir::tempPath() + "/pengy-XXXXXX.ps1");
-    if (!script.open()) return "Error: Could not create temp file.";
-    script.write(command.toUtf8());
-    // Close (the file stays until `script` is destroyed): .NET's ReadAllText
-    // opens with FileShare.Read, which fails on Windows while our write
-    // handle is still open.
-    script.close();
+    // A plain QFile, deliberately NOT a QTemporaryFile.  QTemporaryFile's file
+    // engine overrides close() to just seek(0), so its OS handle stays open
+    // until the object is destroyed -- and on Windows that handle holds WRITE
+    // access.  .NET's [IO.File]::ReadAllText in the prelude opens with
+    // FileShare.Read, and Windows refuses an open whose share mode does not
+    // cover access already granted, so the call failed with "The process
+    // cannot access the file ... because it is being used by another process"
+    // (measured on Windows 11 / PowerShell 5.1, v1.16.4).  So: create, write,
+    // close for real, and remove the file ourselves.
+    //
+    // NewOnly keeps QTemporaryFile's guarantee that the name did not already
+    // exist.  The suffix is random, but we must never open a pre-existing
+    // %TEMP% entry for writing -- on a shared POSIX /tmp that is a symlink
+    // attack, and on Windows it is merely unlikely, not impossible.
+    const QString scriptPath = QDir::tempPath()
+        + QString("/pengy-%1.ps1").arg(QUuid::createUuid().toString(QUuid::Id128));
+    {
+        QFile script(scriptPath);
+        if (!script.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            return "Error: Could not create temp file.";
+        if (script.write(command.toUtf8()) < 0) {
+            script.close();
+            QFile::remove(scriptPath);
+            return "Error: Could not create temp file.";
+        }
+        script.close();
+    }
+
+    // Remove the script however we leave this function.
+    struct ScriptCleanup {
+        QString path;
+        ~ScriptCleanup() { if (!path.isEmpty()) QFile::remove(path); }
+    } scriptCleanup{scriptPath};
 
     auto tmpFiles = createOutputFiles("powershell");
     if (!tmpFiles.valid) {
@@ -2397,7 +2422,7 @@ QString runPowershellWith(const QString& exe, const QJsonObject& args,
     QProcess proc;
     proc.setProgram(exe);
     proc.setArguments({"-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
-                       powershellPrelude(QDir::toNativeSeparators(script.fileName()))});
+                       powershellPrelude(QDir::toNativeSeparators(scriptPath))});
     proc.setStandardOutputFile(tmpFiles.stdoutPath);
     proc.setStandardErrorFile(tmpFiles.stderrPath);
     proc.setStandardInputFile(QProcess::nullDevice());
