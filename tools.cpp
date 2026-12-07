@@ -483,20 +483,17 @@ static QString powershellPath() {
 }
 
 #ifdef Q_OS_WIN
-// True for the Microsoft Store app-execution-alias directory
-// (%LOCALAPPDATA%\\Microsoft\\WindowsApps). Its python3.exe is usually a stub: it
-// prints "Python was not found; run without arguments to install from the
-// Microsoft Store" and exits 9009. A *real* Store install keeps its aliases in
-// the same directory, so the path alone decides nothing.
-static bool isStoreAliasStubPath(const QString& path) {
-    return QDir::fromNativeSeparators(path).toLower()
-        .contains("/microsoft/windowsapps/");
-}
-
-// Runs the candidate once. The stub is a 0-byte reparse point that "exists" and
-// is executable, so only executing it separates the two: the stub exits 9009 and
-// talks about the Store, a real interpreter exits 0. Skipping WindowsApps
-// outright would reject a legitimate Store Python too.
+// A candidate counts only if it answers --version with exit 0. Three impostors
+// make "the file exists and is executable" worthless on Windows, all measured
+// 2026-12-06 on Windows 11 25H2:
+//   * the Microsoft Store app-execution alias
+//     (%LOCALAPPDATA%\\Microsoft\\WindowsApps\\python3.exe) is a 0-byte reparse
+//     point that prints "Python was not found; run without arguments to install
+//     from the Microsoft Store" and exits 9009 -- but a *real* Store install
+//     keeps its aliases in that same directory, so the path cannot decide it;
+//   * the py launcher survives an uninstall with no runtime behind it and exits
+//     112 with "No installed Python found!".
+// Executing is the only test that separates them, and it runs once per process.
 static bool looksLikeRealPython(const QString& path) {
     QProcess probe;
     probe.setProgram(path);
@@ -518,7 +515,7 @@ static QString findInterpreterOnPath(const QString& name) {
     for (const QString& dir : dirs) {
         const QString candidate = QDir::cleanPath(dir + "/" + name + ".exe");
         if (!QFileInfo(candidate).isFile()) continue;
-        if (isStoreAliasStubPath(candidate) && !looksLikeRealPython(candidate)) continue;
+        if (!looksLikeRealPython(candidate)) continue;
         return candidate;
     }
     return QString();
