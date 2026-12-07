@@ -829,6 +829,9 @@ void MainWindow::startTurn(TabSession* session, const QString& text, const QStri
     QJsonObject userMsg;
     userMsg["role"]    = "user";
     userMsg["content"] = text;
+    // Display-only metadata: recorded once, at creation; the provider view
+    // renders it per the flag and the key never travels.
+    userMsg["ts"] = nowTs();
     if (!attachmentRefs.isEmpty()) userMsg["attachments"] = attachmentRefs;
     QJsonArray messages = session->chat["messages"].toArray();
     messages.append(userMsg);
@@ -879,7 +882,8 @@ void MainWindow::startTurn(TabSession* session, const QString& text, const QStri
     cleaned = elideOldToolResults(cleaned, m_config.contextKeepTurns);
     const QJsonArray providerMessages = messagesForProvider(
         cleaned, m_config.attachmentContextKeepTurns,
-        m_config.imageMaxDimension, m_config.imageMaxMb, m_config.imageQuality);
+        m_config.imageMaxDimension, m_config.imageMaxMb, m_config.imageQuality,
+        m_config.timestampsInProviderView);
     for (const QJsonValue& v : providerMessages)
         apiMessages.append(v);
 
@@ -946,7 +950,8 @@ void MainWindow::processResponse(TabSession* session, const QJsonArray& apiMessa
                   apiMessages, toolConfirmation,
                   session->chat["reasoning_effort"].isString()
                       ? session->chat["reasoning_effort"].toString() : m_config.reasoningEffort,
-                  m_config.preserveReasoning, m_config.llmTimeout);
+                  m_config.preserveReasoning, m_config.llmTimeout,
+                  m_config.timestampsInProviderView);
 
     session->worker = worker;
     m_confirmTimer->start();
@@ -1088,6 +1093,9 @@ void MainWindow::onWorkerEvent(const QString& eventJson) {
         answerMsg["role"]         = "tool";
         answerMsg["tool_call_id"] = event["tool_call_id"];
         answerMsg["content"]      = event["content"];
+        // The event carries the creation-time ts; copy it so the persisted
+        // stamp is the one the provider view renders.
+        if (!event["ts"].toString().isEmpty()) answerMsg["ts"] = event["ts"];
         QJsonArray messages = session->chat["messages"].toArray();
         messages.append(answerMsg);
         session->chat["messages"] = messages;
@@ -1104,6 +1112,9 @@ void MainWindow::onWorkerEvent(const QString& eventJson) {
         toolMsg["role"]         = "tool";
         toolMsg["tool_call_id"] = event["tool_call_id"];
         toolMsg["content"]      = event["content"];
+        // The event carries the creation-time ts; copy it so the persisted
+        // stamp is the one the provider view renders.
+        if (!event["ts"].toString().isEmpty()) toolMsg["ts"] = event["ts"];
         QJsonArray messages = session->chat["messages"].toArray();
         messages.append(toolMsg);
         session->chat["messages"] = messages;

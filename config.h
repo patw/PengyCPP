@@ -18,6 +18,13 @@ struct Config {
         "You are a helpful assistant named Pengy. "
         "The current date is {date} and the user is {username} on host {hostname} which is {osinfo}.";
     QString toolConfirmation = "none";
+    // "off" | "tools" | "tools+user" — render `[YYYY-MM-DD HH:MM:SS] ` from
+    // each message's stored `ts` into the provider view so the model can
+    // reason about elapsed time between tool calls. Recording `ts` is
+    // unconditional; this gates rendering only. The stamp is a pure function
+    // of the stored `ts` (design doc §2 I2), so the rendered history is
+    // byte-stable and cache-prefix-safe.
+    QString timestampsInProviderView = "tools";
     QString reasoningEffort;
     bool preserveReasoning   = false;
     int  contextKeepTurns    = 0;

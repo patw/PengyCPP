@@ -25,6 +25,11 @@ struct LlmParams {
     bool      noUserAvailable   = false;
     Tools::ToolContext* toolContext = nullptr;  // per-run sudo/subprocess scope
     ContextRecovery::Options recovery;
+    // "off" | "tools" | "tools+user" — the timestampsInProviderView setting:
+    // render [YYYY-MM-DD HH:MM:SS] from stored `ts` onto tool (and optionally
+    // user) messages in the wire view. Default "off" (conservative for
+    // embedded callers and tests); every shipped frontend passes the config.
+    QString timestampsInProviderView = "off";
 };
 
 // Final API response only; includes latency/prefill, excludes tools/retries.

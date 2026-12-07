@@ -8,7 +8,8 @@ WebChatWorker::WebChatWorker(QObject* parent) : QObject(parent) {}
 void WebChatWorker::start(const QString& baseUrl, const QString& apiKey,
                            const QString& model, const QJsonArray& messages,
                            const QString& toolConfirmation, const QString& reasoningEffort,
-                           bool preserveReasoning, int llmTimeout) {
+                           bool preserveReasoning, int llmTimeout,
+                           const QString& timestampsInProviderView) {
     m_baseUrl          = baseUrl;
     m_apiKey           = apiKey;
     m_model            = model;
@@ -16,6 +17,7 @@ void WebChatWorker::start(const QString& baseUrl, const QString& apiKey,
     m_toolConfirmation = toolConfirmation;
     m_reasoningEffort = reasoningEffort;
     m_preserveReasoning = preserveReasoning;
+    m_timestampsInProviderView = timestampsInProviderView;
     m_cancelled        = false;
     m_promptIdleMinutes.store(0);
     m_pendingPrompt.store(false);
@@ -158,6 +160,7 @@ void WebChatWorker::start(const QString& baseUrl, const QString& apiKey,
         LlmClient client;
         LlmParams params{m_baseUrl, m_apiKey, m_model, m_messages, m_toolConfirmation, m_reasoningEffort, m_preserveReasoning, llmTimeout};
         params.recovery = recoveryOptions;
+        params.timestampsInProviderView = m_timestampsInProviderView;
         client.run(params,
                    onEvent, onConfirm, isCancelled, onQuestion);
 

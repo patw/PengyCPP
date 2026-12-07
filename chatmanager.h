@@ -17,6 +17,13 @@ QJsonArray  chatsLoad();
 void        chatsInvalidateCache();
 // Additive: writes and updates the given chats, never deletes others.
 bool        chatsSave(const QJsonArray& chats);
+/// Local wall-clock time for transcript `ts` metadata, `YYYY-MM-DDTHH:mm:ss`
+/// — the same shape as a chat's `created_at`. Display-only metadata: the
+/// provider view renders it as a `[YYYY-MM-DD HH:MM:SS] ` prefix on tool (and
+/// optionally user) messages and strips the key from the request. Written
+/// once, at message creation; never rewritten on load or save.
+QString nowTs();
+
 QJsonObject chatCreate(const QString& title);
 bool        chatDelete(const QString& id);
 bool        chatSave(const QJsonObject& chat);

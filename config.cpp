@@ -71,6 +71,7 @@ QJsonObject Config::toJson() const {
     o["model"]              = model;
     o["system_message"]     = systemMessage;
     o["tool_confirmation"]  = toolConfirmation;
+    o["timestamps_in_provider_view"] = timestampsInProviderView;
     o["reasoning_effort"]   = reasoningEffort;
     o["preserve_reasoning"] = preserveReasoning;
     o["context_keep_turns"] = contextKeepTurns;
@@ -119,6 +120,7 @@ Config Config::fromJson(const QJsonObject& o) {
     if (o.contains("model"))              c.model             = o["model"].toString(c.model);
     if (o.contains("system_message"))     c.systemMessage     = o["system_message"].toString(c.systemMessage);
     if (o.contains("tool_confirmation"))  c.toolConfirmation  = o["tool_confirmation"].toString(c.toolConfirmation);
+    if (o.contains("timestamps_in_provider_view")) c.timestampsInProviderView = o["timestamps_in_provider_view"].toString("tools");
     if (o.contains("reasoning_effort"))   c.reasoningEffort   = o["reasoning_effort"].toString(c.reasoningEffort);
     if (o.contains("preserve_reasoning")) c.preserveReasoning = o["preserve_reasoning"].toBool(false);
     if (o.contains("auto_context_recovery")) c.autoContextRecovery = o["auto_context_recovery"].toBool(true);

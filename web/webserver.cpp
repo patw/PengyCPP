@@ -400,7 +400,9 @@ void WebServer::routeChatSend(const QString& chatId,
     // Preserve injected text-file context in the textual history; image bytes
     // remain durable refs and are represented only in provider payloads.
     QString persistedContent = imageParts.isEmpty() ? displayContent : content;
-    QJsonObject persistedUser{{"role","user"},{"content", persistedContent}};
+    // Display-only metadata: recorded once, at creation; the provider view
+    // renders it per the flag and the key never travels.
+    QJsonObject persistedUser{{"role","user"},{"content", persistedContent},{"ts", nowTs()}};
     if (!attachmentRefs.isEmpty()) persistedUser["attachments"] = attachmentRefs;
     hist.append(persistedUser);
     hist = cleanDanglingToolCalls(hist);
@@ -423,7 +425,8 @@ void WebServer::routeChatSend(const QString& chatId,
     // resolves only retained historical images and strips local metadata.
     QJsonArray providerMessages = messagesForProvider(
         hist, cfg.attachmentContextKeepTurns,
-        cfg.imageMaxDimension, cfg.imageMaxMb, cfg.imageQuality);
+        cfg.imageMaxDimension, cfg.imageMaxMb, cfg.imageQuality,
+        cfg.timestampsInProviderView);
     for (const QJsonValue& v : providerMessages)
         sendMsgs.append(v);
 
@@ -519,7 +522,7 @@ void WebServer::routeChatSend(const QString& chatId,
         const QStringList cachedModels = modelCacheForBaseUrl(cfg.baseUrl);
         if (!cachedModels.isEmpty()) sendModel = cachedModels.first();
     }
-    worker->start(cfg.baseUrl, cfg.apiKey, sendModel, sendMsgs, cfg.toolConfirmation, cfg.reasoningEffort, cfg.preserveReasoning, cfg.llmTimeout);
+    worker->start(cfg.baseUrl, cfg.apiKey, sendModel, sendMsgs, cfg.toolConfirmation, cfg.reasoningEffort, cfg.preserveReasoning, cfg.llmTimeout, cfg.timestampsInProviderView);
     sendJson(socket, 200, {{"status","started"}});
 }
 

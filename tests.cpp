@@ -599,6 +599,23 @@ private slots:
         QCOMPARE(c2.toolTimeout, c.toolTimeout);
     }
 
+    void configTimestampsInProviderViewRoundTrips() {
+        Config c;
+        // Default on: the shipped behaviour when the feature is cache-neutral
+        // (design doc §5 measurement).
+        QCOMPARE(c.timestampsInProviderView, QString("tools"));
+        c.timestampsInProviderView = "off";
+        const QJsonObject o = c.toJson();
+        QCOMPARE(o["timestamps_in_provider_view"].toString(), QString("off"));
+        const Config c2 = Config::fromJson(o);
+        QCOMPARE(c2.timestampsInProviderView, QString("off"));
+        // Missing key -> default (older config files).
+        QJsonObject minimal{{"model", "m"}};
+        QCOMPARE(Config::fromJson(minimal).timestampsInProviderView, QString("tools"));
+        // A typed key must never leak into extraSettings.
+        QVERIFY(!c2.extraSettings.contains("timestamps_in_provider_view"));
+    }
+
     void configPreservesOtherEditionSettings() {
         QJsonObject o{{"context_window", 262144},
             {"context_windows", QJsonObject{{"fast", 1048576}, {"constrained", 131072}}},
@@ -4374,6 +4391,55 @@ private slots:
         }
     }
 
+    // Design doc §6 end to end: a turn stamps the tool message at creation,
+    // the event carries that same ts, and the next request renders the stamp
+    // from it — persisted stamp == what the model saw (one clock read).
+    void llmTurnRecordsTsAndProviderSeesStamps() {
+        StubLlmServer stub;
+        stub.responses
+            << llmCompletion("", QJsonArray{llmToolCall("tcq", "ask_user_question",
+                                 questionArgs())})
+            << llmCompletion("ok");
+
+        LlmParams p;
+        p.baseUrl = stub.baseUrl();
+        p.apiKey = "test-key";
+        p.model = "stub-model";
+        p.messages = QJsonArray{userMsg("which way?")};
+        p.toolConfirmation = "all";
+        p.timestampsInProviderView = "tools";
+
+        QList<QJsonObject> events;
+        QString resultTs, resultContent;
+        LlmClient().run(p,
+            [&](const QJsonObject& ev) {
+                events.append(ev);
+                if (ev["type"].toString() == "question_result") {
+                    resultTs = ev["ts"].toString();
+                    resultContent = ev["content"].toString();
+                }
+            },
+            [&]() { return std::make_pair(true, false); },
+            []() { return false; },
+            [](const QJsonArray&) -> QStringList { return QStringList{"Rebase"}; });
+
+        // The event carried the creation-time ts in the stored format.
+        QCOMPARE(resultTs.size(), 19);
+        QCOMPARE(resultTs.mid(4, 1), QString("-"));
+        QVERIFY(!resultContent.isEmpty());
+
+        // The next request rendered the stamp from that same ts, and the
+        // metadata key never travelled.
+        const QJsonArray msgs = stub.requests[1]["messages"].toArray();
+        QJsonObject stamped;
+        for (const QJsonValue& v : msgs)
+            if (v.toObject()["role"].toString() == "tool") stamped = v.toObject();
+        QVERIFY(!stamped.isEmpty());
+        QVERIFY(!stamped.contains("ts"));
+        QCOMPARE(stamped["content"].toString(),
+                 QStringLiteral("[%1] %2").arg(resultTs.replace('T', " "), resultContent));
+    }
+
     // A headless frontend (no one to ask) replies noUserAvailable(): the model
     // is told to decide and state its assumption, not that the user cancelled.
     void llmAskUserQuestionNoUser() {
@@ -5574,6 +5640,67 @@ private slots:
         QCOMPARE(messagesForProvider(history, 0, 4096, 4.5, 85), expected);
         QCOMPARE(history[0].toObject()["ts"].toString(), QString("2026-12-01T09:30:00"));
         QCOMPARE(history[1].toObject()["ts"].toString(), QString("2026-12-01T09:30:04"));
+    }
+
+    void providerMessagesRenderTimestampsWhenOn() {
+        // Design doc §3: the stored `ts` becomes a `[YYYY-MM-DD HH:MM:SS] `
+        // prefix on tool messages ("tools") and on user messages too
+        // ("tools+user"); "off" is the historical silent strip (the test
+        // above). Assistant/system are never stamped, whatever the flag says.
+        const QJsonArray history{
+            QJsonObject{{"role", "user"}, {"content", "hello"}, {"ts", "2026-12-01T09:30:00"}},
+            QJsonObject{{"role", "assistant"}, {"content", "let me look"}, {"ts", "2026-12-01T09:30:00"}},
+            QJsonObject{{"role", "tool"}, {"tool_call_id", "tc1"}, {"content", "file body"}, {"ts", "2026-12-01T09:30:00"}},
+        };
+        const QJsonArray tools = messagesForProvider(history, 0, 4096, 4.5, 85, "tools");
+        QCOMPARE(tools[2].toObject()["content"].toString(), QString("[2026-12-01 09:30:00] file body"));
+        QCOMPARE(tools[0].toObject()["content"].toString(), QString("hello"));
+        QCOMPARE(tools[1].toObject()["content"].toString(), QString("let me look"));
+        for (const QJsonValue& v : tools)
+            QVERIFY(!v.toObject().contains("ts"));
+
+        const QJsonArray both = messagesForProvider(history, 0, 4096, 4.5, 85, "tools+user");
+        QCOMPARE(both[0].toObject()["content"].toString(), QString("[2026-12-01 09:30:00] hello"));
+        QCOMPARE(both[2].toObject()["content"].toString(), QString("[2026-12-01 09:30:00] file body"));
+        QCOMPARE(both[1].toObject()["content"].toString(), QString("let me look"));
+    }
+
+    void providerMessagesTimestampGuardrails() {
+        // No double-stamp; missing ts unchanged (older chats upgrade silently);
+        // non-string content untouched; the persisted history is never modified.
+        const QJsonArray history{
+            QJsonObject{{"role", "tool"}, {"tool_call_id", "tc1"},
+                        {"content", "[2026-12-01 09:30:00] already"}, {"ts", "2026-12-01T09:30:00"}},
+            QJsonObject{{"role", "tool"}, {"tool_call_id", "tc2"}, {"content", "no ts here"}},
+            QJsonObject{{"role", "user"},
+                        {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", "look"}}}},
+                        {"ts", "2026-12-01T09:30:00"}},
+        };
+        const QJsonArray original = history;
+        const QJsonArray view = messagesForProvider(history, 0, 4096, 4.5, 85, "tools+user");
+        QCOMPARE(view[0].toObject()["content"].toString(), QString("[2026-12-01 09:30:00] already"));
+        QCOMPARE(view[1].toObject()["content"].toString(), QString("no ts here"));
+        QVERIFY(view[2].toObject()["content"].isArray());
+        QCOMPARE(history, original);
+    }
+
+    void renderMessageTimestampsIsByteStable() {
+        // The cache invariant (design doc §2 I2 / §6): the render is a pure
+        // function of stored data, so two builds are identical JSON and the
+        // stamped prefix stays cached. A stamp derived from "now" would fail.
+        const QJsonArray history{
+            QJsonObject{{"role", "tool"}, {"tool_call_id", "tc1"},
+                        {"content", "file body"}, {"ts", "2026-12-01T09:30:00"}},
+        };
+        const QJsonArray a = renderMessageTimestamps(history, "tools");
+        const QJsonArray b = renderMessageTimestamps(history, "tools");
+        QCOMPARE(QJsonDocument(a).toJson(QJsonDocument::Compact),
+                 QJsonDocument(b).toJson(QJsonDocument::Compact));
+        QCOMPARE(a[0].toObject()["content"].toString(), QString("[2026-12-01 09:30:00] file body"));
+        // "off" strips the key without rendering — and with it, the ts key.
+        const QJsonArray stripped = renderMessageTimestamps(history, "off");
+        QCOMPARE(stripped[0].toObject()["content"].toString(), QString("file body"));
+        QVERIFY(!stripped[0].toObject().contains("ts"));
     }
 
     void unparseableToolCallArgumentsAreRepairedForTheProvider() {

@@ -1,8 +1,10 @@
 #include "context_pressure.h"
 #include "context_windows.h"
 #include "llmclient.h"
+#include "chatmanager.h"
 #include "config.h"
 #include "image_capabilities.h"
+#include "provider_messages.h"
 #include "tools.h"
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
@@ -879,7 +881,7 @@ void LlmClient::run(const LlmParams& params,
 
         // Compact a private request copy only. Events and persisted history
         // continue to use the original current messages.
-        QJsonArray requestMessages = withoutCrossModelProxyState(recovery.apply(current), params.model);
+        QJsonArray requestMessages = renderMessageTimestamps(withoutCrossModelProxyState(recovery.apply(current), params.model), params.timestampsInProviderView);
         imageInputRejected = imageInputRejected || ImageCapabilities::imagesRejected(params.baseUrl, params.model);
         if (imageInputRejected) suppressImages(requestMessages, imageRejection);
         const auto toolDefinitions=Tools::toolDefinitions();
@@ -889,7 +891,7 @@ void LlmClient::run(const LlmParams& params,
             if(pressure.shouldCompact(estimate,threshold,hard)){
                 bool reduced=false;try{reduced=recover(true);}catch(const std::runtime_error&){}
                 if(isCancelled())return;
-                if(reduced){++proactiveCommits;requestMessages=withoutCrossModelProxyState(recovery.apply(current),params.model);if(imageInputRejected)suppressImages(requestMessages,imageRejection);
+                if(reduced){++proactiveCommits;requestMessages=renderMessageTimestamps(withoutCrossModelProxyState(recovery.apply(current),params.model),params.timestampsInProviderView);if(imageInputRejected)suppressImages(requestMessages,imageRejection);
                     pressure.compacted(pressure.estimate(ContextPressure::inputChars(requestMessages,toolDefinitions)),threshold);
                 }else proactiveFailed=true;
             }
@@ -1009,7 +1011,7 @@ void LlmClient::run(const LlmParams& params,
                 if (params.recovery.enabled) {
                     try {
                         if (recover()) {
-                            requestMessages = withoutCrossModelProxyState(recovery.apply(current), params.model);
+                            requestMessages = renderMessageTimestamps(withoutCrossModelProxyState(recovery.apply(current), params.model), params.timestampsInProviderView);
                             if (imageInputRejected) suppressImages(requestMessages, imageRejection);
                             payload["messages"] = requestMessages; continue;
                         }
@@ -1273,10 +1275,14 @@ void LlmClient::run(const LlmParams& params,
                     QJsonObject checked;
                     const QString argError = Tools::validateQuestionArguments(argsObj, checked);
                     if (!argError.isEmpty()) {
+                        // Stamp at creation; the event carries the same ts so
+                        // frontends persist exactly what the model saw.
+                        const QString ts = nowTs();
                         current.append(QJsonObject{
                             {"role",         "tool"},
                             {"tool_call_id", tcId},
-                            {"content",      argError}
+                            {"content",      argError},
+                            {"ts",           ts}
                         });
                         onEvent(QJsonObject{
                             {"type",         "tool_result"},
@@ -1284,6 +1290,7 @@ void LlmClient::run(const LlmParams& params,
                             {"name",         name},
                             {"args",         argsObj},
                             {"content",      argError},
+                            {"ts",           ts},
                             {"declined",     false}
                         });
                         continue;
@@ -1304,6 +1311,10 @@ void LlmClient::run(const LlmParams& params,
                     QJsonObject toolMsg;
                     toolMsg["role"]         = "tool";
                     toolMsg["tool_call_id"] = tcId;
+                    // Stamp at creation; the events below carry the same ts so
+                    // frontends persist exactly what the model saw.
+                    const QString ts = nowTs();
+                    toolMsg["ts"] = ts;
                     if (!answers.isEmpty() && answers != noUserAvailable()) {
                         // Format answers as tool result
                         QStringList answerLines;
@@ -1325,7 +1336,8 @@ void LlmClient::run(const LlmParams& params,
                             {"type",         "question_result"},
                             {"tool_call_id", tcId},
                             {"name",         name},
-                            {"content",      answerLines.join("\n")}
+                            {"content",      answerLines.join("\n")},
+                            {"ts",           ts}
                         });
                     } else {
                         // A headless run (no one to ask) is not a refusal:
@@ -1340,6 +1352,7 @@ void LlmClient::run(const LlmParams& params,
                             {"name",         name},
                             {"args",         argsObj},
                             {"content",      unanswered},
+                            {"ts",           ts},
                             {"declined",     true}
                         });
                     }
@@ -1391,6 +1404,10 @@ void LlmClient::run(const LlmParams& params,
                 toolMsg["role"]         = "tool";
                 toolMsg["tool_call_id"] = tcId;
                 toolMsg["content"]      = result;
+                // Stamp at creation; the event carries the same ts so
+                // frontends persist exactly what the model saw.
+                const QString ts = nowTs();
+                toolMsg["ts"] = ts;
                 current.append(toolMsg);
 
                 onEvent(QJsonObject{
@@ -1399,6 +1416,7 @@ void LlmClient::run(const LlmParams& params,
                     {"name",         name},
                     {"args",         argsObj},
                     {"content",      result},
+                    {"ts",           ts},
                     {"declined",     declined}
                 });
             }

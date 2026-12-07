@@ -347,12 +347,16 @@ bool chatsSave(const QJsonArray& chats) {
     return true;
 }
 
+QString nowTs() {
+    return QDateTime::currentDateTime().toString("yyyy-MM-ddTHH:mm:ss");
+}
+
 QJsonObject chatCreate(const QString& title) {
     QJsonObject chat;
     chat["id"]         = QUuid::createUuid().toString(QUuid::WithoutBraces);
     chat["title"]      = title.isEmpty() ? "New Chat" : title;
     chat["messages"]   = QJsonArray();
-    chat["created_at"] = QDateTime::currentDateTime().toString("yyyy-MM-ddTHH:mm:ss");
+    chat["created_at"] = nowTs();
 
     ensureCurrent();
     QDir().mkpath(chatsDirPath());

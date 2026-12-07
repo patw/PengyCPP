@@ -970,7 +970,10 @@ private:
         m_noSave = noSave;
 
         QJsonArray hist = chat["messages"].toArray();
-        QJsonObject userMessage{{"role","user"},{"content",input}};
+        // One clock read: the request-side copy and the persisted copy below
+        // carry the same ts (design doc §3.3).
+        const QString userTs = nowTs();
+        QJsonObject userMessage{{"role","user"},{"content",input},{"ts",userTs}};
         if (!attachmentRefs.isEmpty()) userMessage["attachments"] = attachmentRefs;
         hist.append(userMessage);
         hist = cleanDanglingToolCalls(hist);
@@ -985,7 +988,8 @@ private:
             });
         const QJsonArray providerMessages = messagesForProvider(
             hist, cfg.attachmentContextKeepTurns,
-            cfg.imageMaxDimension, cfg.imageMaxMb, cfg.imageQuality);
+            cfg.imageMaxDimension, cfg.imageMaxMb, cfg.imageQuality,
+            cfg.timestampsInProviderView);
         for (const QJsonValue& v : providerMessages)
             sendMsgs.append(v);
 
@@ -996,7 +1000,7 @@ private:
         // about the turn waits on the turn finishing to reach disk.
         {
             QJsonArray msgs = chat["messages"].toArray();
-            QJsonObject persistedUser{{"role","user"},{"content",input}};
+            QJsonObject persistedUser{{"role","user"},{"content",input},{"ts",userTs}};
             if (!attachmentRefs.isEmpty()) persistedUser["attachments"] = attachmentRefs;
             msgs.append(persistedUser);
             chat["messages"] = msgs;
@@ -1023,6 +1027,7 @@ private:
         // Headless run: the core tells the model "no user available" rather than
         // "declined by user" when a tool needs confirming and there is no TTY.
         params.noUserAvailable = !stdinIsTerminal();
+        params.timestampsInProviderView = cfg.timestampsInProviderView;
         params.recovery = ContextRecovery::Options::configured(cfg, m_noSave ? QString() : chat["id"].toString());
         m_abortRun = false;
         SigWatch::TurnGuard signalGuard(m_singleShot);
@@ -1156,7 +1161,10 @@ private:
             appendAndSave(QJsonObject{
                 {"role",         "tool"},
                 {"tool_call_id", ev["tool_call_id"].toString()},
-                {"content",      ev["content"].toString()}
+                {"content",      ev["content"].toString()},
+                // The event carries the creation-time ts; copy it so the
+                // persisted stamp is the one the provider view renders.
+                {"ts",           ev["ts"].toString()}
             });
             if (m_outputMode == "json" || m_outputMode == "silent") return;
             outln(dim(ev["content"].toString()));
@@ -1165,7 +1173,10 @@ private:
             appendAndSave(QJsonObject{
                 {"role",         "tool"},
                 {"tool_call_id", ev["tool_call_id"].toString()},
-                {"content",      ev["content"].toString()}
+                {"content",      ev["content"].toString()},
+                // The event carries the creation-time ts; copy it so the
+                // persisted stamp is the one the provider view renders.
+                {"ts",           ev["ts"].toString()}
             });
             if (m_outputMode == "json" || m_outputMode == "silent") return;
             if (ev["declined"].toBool()) {
