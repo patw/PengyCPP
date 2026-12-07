@@ -12,6 +12,8 @@
 
   Verified: `pengy_tests` 12/12 on Linux (new `runPythonNotStoreStub`); on Windows 11 25H2 `run_python` returns the script's output with `PENGY_PYTHON` unset.
 
+- **The model is told when Python is missing, instead of finding out mid-turn.** `run_python` was advertised identically on every machine, so on a Windows box with no Python the model called it, read a failure and the turn simply ended -- no fallback, no explanation (measured 2026-12-06). The description now carries a conditional clause, added only where nothing resolves so it costs no tokens on machines that have Python: tell the user to install Python (python.org, or `winget install Python.Python.3.13`) and *then restart Pengy*, or do the job with `run_powershell` instead. The error says the restart too, because the resolver reads the process PATH and a new install does not change that. Windows detection also validates a `WindowsApps` candidate by executing it (`--version`, exit 0) rather than by its path, so a real Microsoft Store Python is accepted while the alias stub is rejected.
+
 ## v1.16.4 — 2026-12-02
 
 - **Every chat tab keeps its own composer.** Draft text, attachments and queue strips are tab-local; switching tabs restores the draft, and a new tab starts empty. Sending, queue recall/release and window-wide drops route to the correct chat. Unsent drafts remain memory-only and are not saved to chats/settings. Adapted from kodekrash's [per-tab-composer branch](https://github.com/kodekrash/PengyR/tree/per-tab-composer); credit to kodekrash.

@@ -2546,6 +2546,30 @@ private slots:
         QVERIFY(QFileInfo(dir.path() + "/marker.txt").exists());
     }
 
+    void runPythonDescriptionWarnsWhenPythonIsMissing() {
+        // The tool used to be advertised identically on every machine, so a
+        // model asked for "a script" reached for Python on a box without it and
+        // the turn died on a guaranteed failure. The description now carries the
+        // warning -- and only when there is nothing to run.
+        auto descOf = [](const QJsonArray& tools) {
+            for (const QJsonValue& v : tools) {
+                QJsonObject fn = v.toObject()["function"].toObject();
+                if (fn["name"].toString() == "run_python") return fn["description"].toString();
+            }
+            return QString();
+        };
+        const QJsonArray noPython =
+            Tools::platformTools(Tools::baseToolDefinitions(), true, "PowerShell 7", false, false);
+        const QJsonArray withPython =
+            Tools::platformTools(Tools::baseToolDefinitions(), true, "PowerShell 7", false, true);
+
+        QVERIFY2(descOf(noPython).contains("Python 3 is not installed"), qPrintable(descOf(noPython)));
+        QVERIFY2(descOf(noPython).contains("restart"), qPrintable(descOf(noPython)));
+        QVERIFY2(!descOf(withPython).contains("not installed"), qPrintable(descOf(withPython)));
+        // the warning must not cost bytes on a machine that has Python
+        QCOMPARE(descOf(withPython).size() + 1 <= descOf(noPython).size(), true);
+    }
+
     void runPythonNotStoreStub() {
         // Regression: the resolver used to return the bare name "python3",
         // which on Windows resolves to the Microsoft Store app-execution-alias

@@ -482,6 +482,82 @@ static QString powershellPath() {
     return path;
 }
 
+#ifdef Q_OS_WIN
+// True for the Microsoft Store app-execution-alias directory
+// (%LOCALAPPDATA%\\Microsoft\\WindowsApps). Its python3.exe is usually a stub: it
+// prints "Python was not found; run without arguments to install from the
+// Microsoft Store" and exits 9009. A *real* Store install keeps its aliases in
+// the same directory, so the path alone decides nothing.
+static bool isStoreAliasStubPath(const QString& path) {
+    return QDir::fromNativeSeparators(path).toLower()
+        .contains("/microsoft/windowsapps/");
+}
+
+// Runs the candidate once. The stub is a 0-byte reparse point that "exists" and
+// is executable, so only executing it separates the two: the stub exits 9009 and
+// talks about the Store, a real interpreter exits 0. Skipping WindowsApps
+// outright would reject a legitimate Store Python too.
+static bool looksLikeRealPython(const QString& path) {
+    QProcess probe;
+    probe.setProgram(path);
+    probe.setArguments({"--version"});
+    probe.setStandardInputFile(QProcess::nullDevice());
+    probe.setStandardOutputFile(QProcess::nullDevice());
+    probe.setStandardErrorFile(QProcess::nullDevice());
+    probe.start();
+    if (!probe.waitForStarted(3000)) return false;
+    if (!probe.waitForFinished(5000)) { probe.kill(); probe.waitForFinished(1000); return false; }
+    return probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0;
+}
+
+// First match for *name* along PATH, refusing a Store alias that is not an
+// interpreter. findExecutable() cannot do this: it stops at the first match, and
+// on Windows the first match is often the stub.
+static QString findInterpreterOnPath(const QString& name) {
+    const QStringList dirs = qEnvironmentVariable("PATH").split(';', Qt::SkipEmptyParts);
+    for (const QString& dir : dirs) {
+        const QString candidate = QDir::cleanPath(dir + "/" + name + ".exe");
+        if (!QFileInfo(candidate).isFile()) continue;
+        if (isStoreAliasStubPath(candidate) && !looksLikeRealPython(candidate)) continue;
+        return candidate;
+    }
+    return QString();
+}
+#endif
+
+// Resolved once, like powershellPath(): the tool definitions need to know whether
+// Python exists at all, and the tool body needs the path. Empty means nothing
+// usable on this machine -- which the tool description and the error both say.
+static QString pythonPath() {
+    static const QString path = []() -> QString {
+        const QString env = qEnvironmentVariable("PENGY_PYTHON").trimmed();
+        if (!env.isEmpty()) return env;
+
+        const QString venv = qEnvironmentVariable("VIRTUAL_ENV").trimmed();
+        if (!venv.isEmpty()) {
+#ifdef Q_OS_WIN
+            return venv + "/Scripts/python.exe";
+#else
+            return venv + "/bin/python";
+#endif
+        }
+
+#ifdef Q_OS_WIN
+        // python.org's installer provides python.exe and the py launcher, never
+        // python3.exe, so `py` goes first and the plain names follow it.
+        for (const QString& name : {QStringLiteral("py"), QStringLiteral("python"),
+                                    QStringLiteral("python3")}) {
+            const QString found = findInterpreterOnPath(name);
+            if (!found.isEmpty()) return found;
+        }
+        return {};
+#else
+        return QStringLiteral("python3");
+#endif
+    }();
+    return path;
+}
+
 static bool windowsIsAdmin() {
 #ifdef Q_OS_WIN
     return IsUserAnAdmin() != 0;
@@ -526,15 +602,37 @@ static QJsonObject remoteOnlyRunBash(QJsonObject def) {
     return def;
 }
 
+// What the model is told when the machine has no Python. Worse than useless
+// without it: asked for "a script", a model reaches for Python first, spends a
+// call on a guaranteed failure and then has nothing to say -- the turn simply
+// ended (measured 2026-12-06). Conditional, so it costs no tokens on machines
+// that do have Python.
+static QString pythonMissingNote(bool windows) {
+    return windows
+        ? QStringLiteral(" Do NOT call this: Python 3 is not installed on this machine (no "
+                         "python.exe on PATH and no py launcher). Tell the user to install it "
+                         "(python.org, or `winget install Python.Python.3.13`) and then restart "
+                         "Pengy, or do the job with run_powershell instead.")
+        : QStringLiteral(" Do NOT call this: Python 3 is not installed on this machine. Tell the "
+                         "user to install python3 (or set PENGY_PYTHON) and restart Pengy, or do "
+                         "the job with run_bash instead.");
+}
+
 QJsonArray platformTools(const QJsonArray& base, bool windows,
-                         const QString& powershellLabel, bool isAdmin) {
-    if (!windows) return base;
+                         const QString& powershellLabel, bool isAdmin,
+                         bool pythonAvailable) {
     QJsonArray tools;
     for (const QJsonValue& v : base) {
         QJsonObject def = v.toObject();
         QJsonObject fn = def["function"].toObject();
         const QString name = fn["name"].toString();
-        if (name == "run_bash") {
+        if (name == "run_python" && !pythonAvailable) {
+            fn["description"] = fn["description"].toString() + pythonMissingNote(windows);
+            def["function"] = fn;
+            tools.append(def);
+            continue;
+        }
+        if (windows && name == "run_bash") {
             tools.append(runPowershellDefinition(powershellLabel, isAdmin));
             tools.append(remoteOnlyRunBash(def));
             continue;
@@ -546,7 +644,8 @@ QJsonArray platformTools(const QJsonArray& base, bool windows,
 
 const QJsonArray& toolDefinitions() {
     static const QJsonArray defs = platformTools(
-        baseToolDefinitions(), isWindowsHost(), powershellLabel(powershellPath()), windowsIsAdmin());
+        baseToolDefinitions(), isWindowsHost(), powershellLabel(powershellPath()),
+        windowsIsAdmin(), !pythonPath().isEmpty());
     return defs;
 }
 
@@ -3259,63 +3358,6 @@ static QString toolFetchUrl(const QJsonObject& args) {
 
 // ── Run Python (with PENGY_PYTHON support & temp file output) ────────
 
-#ifdef Q_OS_WIN
-// The Microsoft Store app-execution alias
-// (%LOCALAPPDATA%\\Microsoft\\WindowsApps\\python3.exe) is not an interpreter: it
-// prints "Python was not found; run without arguments to install from the
-// Microsoft Store" and exits 9009. That directory sits early in PATH, so a
-// by-name lookup finds the stub first -- even on a box with a real Python
-// installed further down (measured 2026-12-06 on Windows 11 25H2: `where.exe
-// python3` returned only the stub). run_python therefore looked broken on every
-// Windows machine that had not set PENGY_PYTHON.
-static bool isStoreAliasStub(const QString& path) {
-    return QDir::fromNativeSeparators(path).toLower()
-        .contains("/microsoft/windowsapps/");
-}
-
-// PATH lookup that skips the WindowsApps directory outright. findExecutable()
-// cannot do this: it stops at the first match, and the first match is the stub.
-static QString findInterpreterOnPath(const QString& name) {
-    const QStringList dirs = qEnvironmentVariable("PATH").split(';', Qt::SkipEmptyParts);
-    for (const QString& dir : dirs) {
-        if (isStoreAliasStub(dir)) continue;
-        const QString candidate = QDir::cleanPath(dir + "/" + name + ".exe");
-        if (QFileInfo(candidate).isFile()) return candidate;
-    }
-    return QString();
-}
-#endif
-
-// Empty means "no interpreter found": callers say so plainly rather than
-// spawning the Store stub, whose message sends the user to the Store instead of
-// to Python.
-static QString pythonInterpreter() {
-    QString pengyPy = qEnvironmentVariable("PENGY_PYTHON");
-    if (!pengyPy.trimmed().isEmpty()) return pengyPy;
-
-    QString venv = qEnvironmentVariable("VIRTUAL_ENV");
-    if (!venv.trimmed().isEmpty()) {
-#ifdef Q_OS_WIN
-        return venv + "/Scripts/python.exe";
-#else
-        return venv + "/bin/python";
-#endif
-    }
-
-#ifdef Q_OS_WIN
-    // python.org's installer provides python.exe and the py launcher, never
-    // python3.exe; `py` is the launcher Windows users are told to use, so it
-    // goes first and the plain names follow.
-    for (const QString& name : {QStringLiteral("py"), QStringLiteral("python"),
-                                QStringLiteral("python3")}) {
-        const QString found = findInterpreterOnPath(name);
-        if (!found.isEmpty()) return found;
-    }
-    return QString();
-#else
-    return "python3";
-#endif
-}
 
 static QString toolRunPython(const QJsonObject& args, ToolContext* ctx) {
     QString code = aStr(args, "code");
@@ -3326,13 +3368,17 @@ static QString toolRunPython(const QJsonObject& args, ToolContext* ctx) {
         return "Error: cwd not found or not a directory: " + cwd;
 
     // Resolved before anything is spawned: on Windows an unresolved interpreter
-    // is an empty string (see pythonInterpreter), and running it would either
+    // is an empty string (see pythonPath), and running it would either
     // fail obscurely or execute the Store stub.
-    const QString python = pythonInterpreter();
+    const QString python = pythonPath();
     if (python.isEmpty()) {
-        return "Error: Python 3 was not found. Install it (python.org, or "
-               "`winget install Python.Python.3.13`) or set PENGY_PYTHON to an "
-               "interpreter.";
+        return isWindowsHost()
+            ? QStringLiteral("Error: Python 3 was not found. Install it (python.org, or "
+                             "`winget install Python.Python.3.13`) and restart Pengy -- a PATH "
+                             "change is not visible to a running process -- or set PENGY_PYTHON "
+                             "to an interpreter.")
+            : QStringLiteral("Error: Python 3 was not found. Install python3 and restart Pengy, "
+                             "or set PENGY_PYTHON to an interpreter.");
     }
 
     QTemporaryFile tmp;

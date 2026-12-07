@@ -63,9 +63,11 @@ const QJsonArray& toolDefinitions();
 // Windows tool surface (run_powershell), exposed for tests.
 /// The POSIX tool list.
 const QJsonArray& baseToolDefinitions();
-/// *base* as seen on Windows (*windows* true) or unchanged.
+/// *base* as seen on this machine: run_powershell instead of run_bash on Windows,
+/// and run_python flagged when there is no interpreter (pythonAvailable false).
 QJsonArray platformTools(const QJsonArray& base, bool windows,
-                         const QString& powershellLabel, bool isAdmin);
+                         const QString& powershellLabel, bool isAdmin,
+                         bool pythonAvailable = true);
 /// "PowerShell 7" for pwsh, else "Windows PowerShell 5.1".
 QString    powershellLabel(const QString& path);
 /// The fixed run_powershell prelude with *scriptPath* filled in.
