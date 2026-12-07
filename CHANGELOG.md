@@ -8,6 +8,10 @@
 
   Verified on Windows 11 26200 (PowerShell 5.1, no pwsh installed): the stock v1.16.4 build fails 2/2 calls with the quoted error, and this build on the same VM returns `Sunday, December 6, 2026 4:10:57 PM` and runs a three-line script (`$PSVersionTable`, `Get-Location`, `Write-Output`) while leaving no `pengy-*.ps1` behind in `%TEMP%`.
 
+- **`run_python` works on Windows: the interpreter is resolved, not assumed.** `pythonInterpreter()` returned the bare name `python3`, which Windows does not provide -- python.org's installer creates `python.exe` and the `py` launcher -- while the *Microsoft Store app-execution alias* at `%LOCALAPPDATA%\\Microsoft\\WindowsApps\\python3.exe` does answer to that name. The stub prints "Python was not found; run without arguments to install from the Microsoft Store" and exits 9009, so `run_python` failed on any Windows box that had not set `PENGY_PYTHON`, and the error pointed at the Store instead of at Python. The resolver is now `PENGY_PYTHON` -> `VIRTUAL_ENV` -> `py` -> `python` -> `python3`, skipping the `WindowsApps` directory outright (a by-name lookup stops at the first match, and the first match is the stub, so filtering the result is not enough); when nothing real exists it says `Python 3 was not found ... or set PENGY_PYTHON` rather than running a stub. Same fix in PengyR; the Python edition never had it (`sys.executable`).
+
+  Verified: `pengy_tests` 12/12 on Linux (new `runPythonNotStoreStub`); on Windows 11 25H2 `run_python` returns the script's output with `PENGY_PYTHON` unset.
+
 ## v1.16.4 — 2026-12-02
 
 - **Every chat tab keeps its own composer.** Draft text, attachments and queue strips are tab-local; switching tabs restores the draft, and a new tab starts empty. Sending, queue recall/release and window-wide drops route to the correct chat. Unsent drafts remain memory-only and are not saved to chats/settings. Adapted from kodekrash's [per-tab-composer branch](https://github.com/kodekrash/PengyR/tree/per-tab-composer); credit to kodekrash.

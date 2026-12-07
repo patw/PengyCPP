@@ -3259,6 +3259,36 @@ static QString toolFetchUrl(const QJsonObject& args) {
 
 // ── Run Python (with PENGY_PYTHON support & temp file output) ────────
 
+#ifdef Q_OS_WIN
+// The Microsoft Store app-execution alias
+// (%LOCALAPPDATA%\\Microsoft\\WindowsApps\\python3.exe) is not an interpreter: it
+// prints "Python was not found; run without arguments to install from the
+// Microsoft Store" and exits 9009. That directory sits early in PATH, so a
+// by-name lookup finds the stub first -- even on a box with a real Python
+// installed further down (measured 2026-12-06 on Windows 11 25H2: `where.exe
+// python3` returned only the stub). run_python therefore looked broken on every
+// Windows machine that had not set PENGY_PYTHON.
+static bool isStoreAliasStub(const QString& path) {
+    return QDir::fromNativeSeparators(path).toLower()
+        .contains("/microsoft/windowsapps/");
+}
+
+// PATH lookup that skips the WindowsApps directory outright. findExecutable()
+// cannot do this: it stops at the first match, and the first match is the stub.
+static QString findInterpreterOnPath(const QString& name) {
+    const QStringList dirs = qEnvironmentVariable("PATH").split(';', Qt::SkipEmptyParts);
+    for (const QString& dir : dirs) {
+        if (isStoreAliasStub(dir)) continue;
+        const QString candidate = QDir::cleanPath(dir + "/" + name + ".exe");
+        if (QFileInfo(candidate).isFile()) return candidate;
+    }
+    return QString();
+}
+#endif
+
+// Empty means "no interpreter found": callers say so plainly rather than
+// spawning the Store stub, whose message sends the user to the Store instead of
+// to Python.
 static QString pythonInterpreter() {
     QString pengyPy = qEnvironmentVariable("PENGY_PYTHON");
     if (!pengyPy.trimmed().isEmpty()) return pengyPy;
@@ -3272,7 +3302,19 @@ static QString pythonInterpreter() {
 #endif
     }
 
+#ifdef Q_OS_WIN
+    // python.org's installer provides python.exe and the py launcher, never
+    // python3.exe; `py` is the launcher Windows users are told to use, so it
+    // goes first and the plain names follow.
+    for (const QString& name : {QStringLiteral("py"), QStringLiteral("python"),
+                                QStringLiteral("python3")}) {
+        const QString found = findInterpreterOnPath(name);
+        if (!found.isEmpty()) return found;
+    }
+    return QString();
+#else
     return "python3";
+#endif
 }
 
 static QString toolRunPython(const QJsonObject& args, ToolContext* ctx) {
@@ -3282,6 +3324,16 @@ static QString toolRunPython(const QJsonObject& args, ToolContext* ctx) {
     QString cwd = expandHome(aStr(args, "cwd"));
     if (!cwd.isEmpty() && !QFileInfo(cwd).isDir())
         return "Error: cwd not found or not a directory: " + cwd;
+
+    // Resolved before anything is spawned: on Windows an unresolved interpreter
+    // is an empty string (see pythonInterpreter), and running it would either
+    // fail obscurely or execute the Store stub.
+    const QString python = pythonInterpreter();
+    if (python.isEmpty()) {
+        return "Error: Python 3 was not found. Install it (python.org, or "
+               "`winget install Python.Python.3.13`) or set PENGY_PYTHON to an "
+               "interpreter.";
+    }
 
     QTemporaryFile tmp;
     tmp.setFileTemplate(QDir::tempPath() + "/pengy_py_XXXXXX.py");
@@ -3297,7 +3349,7 @@ static QString toolRunPython(const QJsonObject& args, ToolContext* ctx) {
     }
 
     QProcess proc;
-    proc.setProgram(pythonInterpreter());
+    proc.setProgram(python);
     proc.setArguments({tmpPath});
     proc.setStandardOutputFile(tmpFiles.stdoutPath);
     proc.setStandardErrorFile(tmpFiles.stderrPath);
@@ -3313,7 +3365,7 @@ static QString toolRunPython(const QJsonObject& args, ToolContext* ctx) {
 
     if (!proc.waitForStarted(5000)) {
         removeOutputFiles(tmpFiles);
-        return "Error: Could not start " + pythonInterpreter();
+        return "Error: Could not start " + python;
     }
 
     qint64 pid = proc.processId();

@@ -2546,6 +2546,19 @@ private slots:
         QVERIFY(QFileInfo(dir.path() + "/marker.txt").exists());
     }
 
+    void runPythonNotStoreStub() {
+        // Regression: the resolver used to return the bare name "python3",
+        // which on Windows resolves to the Microsoft Store app-execution-alias
+        // stub -- it prints "Python was not found; run without arguments to
+        // install from the Microsoft Store" and exits 9009, even when a real
+        // Python is installed further down PATH. Measured on Windows 11 25H2.
+        QString out = Tools::execute("run_python", QJsonObject{{"code", "print(6*7)"}});
+        if (out.contains("Python 3 was not found")) QSKIP("no Python 3 on this machine");
+        if (out.contains("Could not start"))        QSKIP("interpreter could not be started");
+        QVERIFY2(!out.contains("Microsoft Store"), qPrintable(out));
+        QVERIFY2(out.contains("42"), qPrintable(out));
+    }
+
     void readMultipleFilesSchemaHasStringItems() {
         for (const QJsonValue& v : Tools::toolDefinitions()) {
             QJsonObject fn = v.toObject()["function"].toObject();
