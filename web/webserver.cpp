@@ -1179,6 +1179,11 @@ void WebServer::routeSettings(const HttpRequest& req, QTcpSocket* socket) {
         if (f.contains("model"))             cfg.model            = f["model"];
         if (f.contains("system_message"))    cfg.systemMessage    = f["system_message"];
         if (f.contains("tool_confirmation")) cfg.toolConfirmation = f["tool_confirmation"];
+        // Provider-view timestamps; anything outside the three modes is ignored.
+        if (f.contains("timestamps_in_provider_view")) {
+            const QString ts = f["timestamps_in_provider_view"];
+            if (ts == "off" || ts == "tools" || ts == "tools+user") cfg.timestampsInProviderView = ts;
+        }
         // Shared with the desktop app; anything but the three modes is ignored.
         if (f.contains("theme_mode")) {
             const QString mode = f["theme_mode"];
@@ -1384,6 +1389,16 @@ QByteArray WebServer::renderSettingsPage() {
     html.replace("{{CHATS_JSON}}",
         safeJs(QJsonDocument(chats).toJson(QJsonDocument::Compact)));
     html.replace("{{TC_NONE}}",  cfg.toolConfirmation == "none"  ? "selected" : "");
+    // Unknown stored value highlights the shipped default rather than nothing.
+    {
+        const QString ts = (cfg.timestampsInProviderView == "off" ||
+                            cfg.timestampsInProviderView == "tools" ||
+                            cfg.timestampsInProviderView == "tools+user")
+            ? cfg.timestampsInProviderView : QStringLiteral("tools");
+        html.replace("{{TS_OFF}}",        ts == "off"        ? "selected" : "");
+        html.replace("{{TS_TOOLS}}",      ts == "tools"      ? "selected" : "");
+        html.replace("{{TS_TOOLS_USER}}", ts == "tools+user" ? "selected" : "");
+    }
     html.replace("{{TC_SAFE}}",  cfg.toolConfirmation == "safe"  ? "selected" : "");
     html.replace("{{TC_ALL}}",   cfg.toolConfirmation == "all"   ? "selected" : "");
     html.replace("{{THEME_SYSTEM}}", themeMode(cfg) == "system" ? "selected" : "");

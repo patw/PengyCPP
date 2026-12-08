@@ -1433,6 +1433,8 @@ private:
             outln("  base_url:         " + cfg.baseUrl);
             outln("  model:            " + cfg.model);
             outln("  tool_confirm:     " + cfg.toolConfirmation);
+            outln("  timestamps:       " + (cfg.timestampsInProviderView.isEmpty()
+                                               ? QStringLiteral("tools") : cfg.timestampsInProviderView));
             outln("  context_keep:     " + QString::number(cfg.contextKeepTurns));
             outln("  image_context:    " + QString::number(cfg.attachmentContextKeepTurns));
             outln("  llm_timeout:     " + QString::number(cfg.llmTimeout) + "s");
@@ -1518,6 +1520,28 @@ private:
             }
             configSave(cfg);
             outln(dim("tool_confirmation → " + cfg.toolConfirmation));
+
+        } else if (cmd == "/timestamps") {
+            // What the model sees of its own history timing. Stamps are recorded
+            // unconditionally; this gates rendering only.
+            static const QStringList modes = {"off", "tools", "tools+user"};
+            QString value = arg.toLower();
+            if (value == "none") value = "off";
+            else if (value == "tool") value = "tools";
+            else if (value == "user" || value == "tool+user" || value == "all") value = "tools+user";
+            QString current = cfg.timestampsInProviderView;
+            if (!modes.contains(current)) current = "tools";
+            if (value.isEmpty()) {
+                int i = (modes.indexOf(current) + 1) % modes.size();
+                cfg.timestampsInProviderView = modes[i];
+            } else if (modes.contains(value)) {
+                cfg.timestampsInProviderView = value;
+            } else {
+                outln("Usage: /timestamps [off|tools|tools+user]  (no argument cycles)");
+                return true;
+            }
+            configSave(cfg);
+            outln(dim("timestamps_in_provider_view → " + cfg.timestampsInProviderView));
 
         } else if (cmd == "/system") {
             if (arg.isEmpty()) {
@@ -1896,6 +1920,7 @@ private:
             {"/apikey [key]",        "Show or set API key"},
             {"/system [msg]",        "Show or set system message template"},
             {"/yolo [none|safe|all]","Cycle or set tool confirmation mode"},
+            {"/timestamps [off|tools|tools+user]","What the model sees of its own history timing"},
             {"/context-keep <n>",    "Keep last N turns full (0 = keep all)"},
             {"/llm-timeout <n>",      "Set LLM API request timeout in seconds"},
             {"/timeout <n>",         "Set tool execution timeout in seconds"},

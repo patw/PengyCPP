@@ -176,6 +176,15 @@
           </select>
         </div>
         <div class="mb-3">
+          <label class="form-label fw-semibold">Timestamps in Requests</label>
+          <select name="timestamps_in_provider_view" class="form-select">
+            <option value="off"        {{TS_OFF}}>Off — no prefixes in the request</option>
+            <option value="tools"      {{TS_TOOLS}}>Tool results (default)</option>
+            <option value="tools+user" {{TS_TOOLS_USER}}>Tool results and user messages</option>
+          </select>
+          <div class="form-text">What the model sees of its own history timing. Rendering only — stamps are always recorded</div>
+        </div>
+        <div class="mb-3">
           <label class="form-label fw-semibold">Theme</label>
           <select name="theme_mode" class="form-select">
             <option value="system" {{THEME_SYSTEM}}>Follow system</option>
