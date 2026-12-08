@@ -32,9 +32,10 @@ class TestSettingsExtras : public QObject {
     QUrl openedUrl;
     QTemporaryDir configDir;
 
-    static auto config(const QString& root) {
-        const QJsonObject json{{"skills_dir", root}, {"system_message", "You are Pengy."},
-                               {"model", "test-model"}};
+    static auto config(const QString& root, QJsonObject extra = {}) {
+        QJsonObject json{{"skills_dir", root}, {"system_message", "You are Pengy."},
+                         {"model", "test-model"}};
+        for (auto it = extra.begin(); it != extra.end(); ++it) json.insert(it.key(), it.value());
 #ifdef PENGY_RUST_EDITION
         return json;
 #else
@@ -173,6 +174,74 @@ private slots:
         QCOMPARE(edited.config().assistantLabel, QStringLiteral("Pengy"));
 #endif
     }
+
+    // The provider-view timestamps setting shipped in v1.17.0 with three values
+    // but no control anywhere in the UI, so "tools+user" and "off" were only
+    // reachable by hand-editing settings.json (found by the operator testing the
+    // macOS build). These assertions pin the control and its round-trip.
+    void timestampsControlOffersAllThreeModesAndRoundTrips() {
+        QTemporaryDir tmp;
+        const QString root = tmp.filePath("skills");
+
+        // Unset key -> the shipped default, not item 0 ("off").
+        SettingsDialog dialog(config(root));
+        auto* combo = dialog.findChild<QComboBox*>("timestampsView");
+        QVERIFY(combo);
+        QCOMPARE(combo->count(), 3);
+        QCOMPARE(combo->itemData(0).toString(), QString("off"));
+        QCOMPARE(combo->itemData(1).toString(), QString("tools"));
+        QCOMPARE(combo->itemData(2).toString(), QString("tools+user"));
+        QCOMPARE(combo->currentData().toString(), QString("tools"));
+
+        QTest::mouseClick(button(dialog, "OK"), Qt::LeftButton);
+#ifdef PENGY_RUST_EDITION
+        QCOMPARE(dialog.config()["timestamps_in_provider_view"].toString(), QString("tools"));
+#else
+        QCOMPARE(dialog.config().timestampsInProviderView, QString("tools"));
+#endif
+
+        // A saved value preselects and survives a save untouched.
+        SettingsDialog saved(config(root, QJsonObject{{"timestamps_in_provider_view", "tools+user"}}));
+        auto* combo2 = saved.findChild<QComboBox*>("timestampsView");
+        QCOMPARE(combo2->currentData().toString(), QString("tools+user"));
+        QTest::mouseClick(button(saved, "OK"), Qt::LeftButton);
+#ifdef PENGY_RUST_EDITION
+        QCOMPARE(saved.config()["timestamps_in_provider_view"].toString(), QString("tools+user"));
+#else
+        QCOMPARE(saved.config().timestampsInProviderView, QString("tools+user"));
+#endif
+
+        // And "off", so the control is not one-way.
+        SettingsDialog off(config(root, QJsonObject{{"timestamps_in_provider_view", "off"}}));
+        QCOMPARE(off.findChild<QComboBox*>("timestampsView")->currentData().toString(), QString("off"));
+
+        // An unknown value (typo, or a newer edition's mode) must land on the
+        // default rather than item 0, or the next Save silently writes "off".
+        SettingsDialog unknown(config(root, QJsonObject{{"timestamps_in_provider_view", "sometimes"}}));
+        QCOMPARE(unknown.findChild<QComboBox*>("timestampsView")->currentData().toString(), QString("tools"));
+    }
+
+#ifndef PENGY_RUST_EDITION
+    // A UTF-8 BOM in settings.json cost the user their configuration: PowerShell
+    // 5.1's `Set-Content -Encoding utf8` always writes one. Qt's JSON parser skips
+    // a BOM and this pins that the *file* path does too (PengyR covers the same
+    // case in src/config.rs, Python in tests/test_config_bom.py).
+    void settingsFileWithBomLoadsInsteadOfResetting() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile f(dir.filePath("settings.json"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("\xEF\xBB\xBF{\"model\": \"from-bom\", \"timestamps_in_provider_view\": \"tools+user\"}");
+        f.close();
+
+        setConfigDir(dir.path());
+        const Config loaded = configLoad();
+        setConfigDir(QString());
+
+        QCOMPARE(loaded.model, QString("from-bom"));
+        QCOMPARE(loaded.timestampsInProviderView, QString("tools+user"));
+    }
+#endif
 };
 QTEST_MAIN(TestSettingsExtras)
 #include "test_settings_extras.moc"

@@ -53,6 +53,7 @@ private:
     QComboBox*  m_toolConfirm;
     QComboBox*  m_reasoningEffort;
     QCheckBox*  m_preserveReasoning;
+    QComboBox*  m_timestampsView;
     QSpinBox*   m_contextKeep;
     QComboBox*  m_uiScale;
     QComboBox*  m_themeMode;
