@@ -210,6 +210,16 @@ if(Qt6Test_FOUND)
     target_include_directories(pengy_chathistory_test PRIVATE ${CMAKE_BINARY_DIR})
     add_test(NAME PengyChatHistoryTest COMMAND pengy_chathistory_test)
 
+    # The question dialog's options wrap: QRadioButton draws its text on one
+    # line, so a sentence-length option widened the dialog and pushed the rest
+    # behind a horizontal scrollbar. Same cases as PengyR's
+    # gui/tests/test_question_option_wrap.cpp.
+    add_executable(pengy_question_option_wrap_test test_question_option_wrap.cpp)
+    target_compile_definitions(pengy_question_option_wrap_test PRIVATE PENGY_UNIT_TEST)
+    target_include_directories(pengy_question_option_wrap_test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(pengy_question_option_wrap_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Test)
+    add_test(NAME PengyQuestionOptionWrapTest COMMAND pengy_question_option_wrap_test)
+
     add_executable(pengy_tests
         tests.cpp
         config.cpp

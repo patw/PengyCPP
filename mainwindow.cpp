@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "toolconfirmdialog.h"
+#include "wrappingradio.h"
 #include "chathistory.h"
 #include "chatview.h"
 #include "chatinput.h"
@@ -1457,7 +1458,10 @@ void MainWindow::handleQuestionRequest(TabSession* session, const QJsonObject& e
         QJsonArray opts = q["options"].toArray();
         for (int oi = 0; oi < opts.size(); ++oi) {
             QJsonObject opt = opts[oi].toObject();
-            QRadioButton* rb = new QRadioButton(QString("%1  —  %2").arg(opt["label"].toString(), opt["description"].toString()));
+            // WrappingRadio, not QRadioButton: an option is a sentence, and a plain
+            // radio button draws it on one line -- which widened the dialog to fit
+            // the longest option instead of wrapping it.
+            auto* rb = new WrappingRadio(optionText(opt["label"].toString(), opt["description"].toString()));
             bg->addButton(rb, oi);
             gl->addWidget(rb);
             if (oi == 0) rb->setChecked(true);
@@ -1512,11 +1516,12 @@ void MainWindow::handleQuestionRequest(TabSession* session, const QJsonObject& e
     if (result == QDialog::Accepted) {
         QStringList answers;
         for (auto* bg : groups) {
-            QAbstractButton* checked = bg->checkedButton();
-            if (checked) {
-                QString text = checked->text();
-                int dash = text.indexOf("  —  ");
-                answers.append(dash > 0 ? text.left(dash) : text);
+            // WrappingRadio knows the separator it was built with; anything else in
+            // the group would not, so fall back to the whole text.
+            if (auto* wr = dynamic_cast<WrappingRadio*>(bg->checkedButton())) {
+                answers.append(wr->answerText());
+            } else if (QAbstractButton* checked = bg->checkedButton()) {
+                answers.append(checked->text());
             } else {
                 answers.append("");
             }
