@@ -80,10 +80,24 @@ if [ -z "$QT6_PLUGINS" ] || [ ! -d "$QT6_PLUGINS/platforms" ]; then
     exit 1
 fi
 echo "    Qt6 plugins: $QT6_PLUGINS"
-# The Qt6 runtime libraries live beside the plugins, not necessarily under a
-# multiarch triple. Derive the directory from the plugin dir rather than
-# hardcoding a second path that can disagree with the first.
-QT6_LIBS="$(dirname "$(dirname "$QT6_PLUGINS")")"
+# The Qt6 runtime libraries are not always the plugin dir's grandparent. Ask
+# qmake, which knows its own layout, and fall back to the two shapes we have
+# met: `<prefix>/lib` beside `<prefix>/plugins` (aqt, the Qt installer, which is
+# what CI uses) and `<libdir>` above `<libdir>/qt6/plugins` (Debian, Fedora).
+# Getting this wrong is silent: the Wayland libs are simply not copied, and the
+# post-build guard then fails on a missing libQt6WaylandClient.so.6.
+QT6_LIBS=""
+if command -v qmake6 >/dev/null 2>&1; then
+    QT6_LIBS="$(qmake6 -query QT_INSTALL_LIBS 2>/dev/null || true)"
+fi
+if [ -z "$QT6_LIBS" ] || [ ! -d "$QT6_LIBS" ]; then
+    if [ -d "$(dirname "$QT6_PLUGINS")/lib" ]; then
+        QT6_LIBS="$(dirname "$QT6_PLUGINS")/lib"
+    else
+        QT6_LIBS="$(dirname "$(dirname "$QT6_PLUGINS")")"
+    fi
+fi
+echo "    Qt6 libs:    $QT6_LIBS"
 mapfile -t WAYLAND_PLUGINS < <(find "$QT6_PLUGINS/platforms" -maxdepth 1 -name 'libqwayland*.so' 2>/dev/null)
 if [ "${#WAYLAND_PLUGINS[@]}" -gt 0 ]; then
     cp "${WAYLAND_PLUGINS[@]}" "$APPDIR/usr/plugins/platforms/"
