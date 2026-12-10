@@ -56,7 +56,34 @@ echo "==> Bundling Wayland plugin..."
 # The wayland platform plugin file name differs by Qt build: most packagers
 # ship a single `libqwayland.so`, but Debian/Ubuntu Qt 6.4 (e.g. noble) split
 # it into `libqwayland-egl.so` / `libqwayland-generic.so`. Glob handles both.
-QT6_PLUGINS="/usr/lib/x86_64-linux-gnu/qt6/plugins"
+# Locate the Qt6 plugin and library directories instead of hardcoding one
+# distribution's layout. Debian/Ubuntu put them under a multiarch triple
+# (/usr/lib/x86_64-linux-gnu), Fedora and friends under /usr/lib64; qmake knows
+# its own build either way, so ask it first and fall back to the usual paths.
+# Without this the Wayland guard below reported missing packages on a machine
+# where they were installed, because it looked in the wrong directory.
+QT6_PLUGINS="${QT6_PLUGINS:-}"
+if [ -z "$QT6_PLUGINS" ] && command -v qmake6 >/dev/null 2>&1; then
+    QT6_PLUGINS="$(qmake6 -query QT_INSTALL_PLUGINS 2>/dev/null || true)"
+fi
+if [ -z "$QT6_PLUGINS" ] || [ ! -d "$QT6_PLUGINS/platforms" ]; then
+    QT6_PLUGINS=""
+    for candidate in /usr/lib64/qt6/plugins /usr/lib/x86_64-linux-gnu/qt6/plugins \
+                     /usr/lib/qt6/plugins; do
+        if [ -d "$candidate/platforms" ]; then QT6_PLUGINS="$candidate"; break; fi
+    done
+fi
+if [ -z "$QT6_PLUGINS" ] || [ ! -d "$QT6_PLUGINS/platforms" ]; then
+    echo "ERROR: could not find the Qt6 plugins directory (tried qmake6 -query" >&2
+    echo "       QT_INSTALL_PLUGINS and the usual /usr/lib* locations)." >&2
+    echo "       Install the qt6-base dev package, or set QT6_PLUGINS yourself." >&2
+    exit 1
+fi
+echo "    Qt6 plugins: $QT6_PLUGINS"
+# The Qt6 runtime libraries live beside the plugins, not necessarily under a
+# multiarch triple. Derive the directory from the plugin dir rather than
+# hardcoding a second path that can disagree with the first.
+QT6_LIBS="$(dirname "$(dirname "$QT6_PLUGINS")")"
 mapfile -t WAYLAND_PLUGINS < <(find "$QT6_PLUGINS/platforms" -maxdepth 1 -name 'libqwayland*.so' 2>/dev/null)
 if [ "${#WAYLAND_PLUGINS[@]}" -gt 0 ]; then
     cp "${WAYLAND_PLUGINS[@]}" "$APPDIR/usr/plugins/platforms/"
@@ -68,7 +95,7 @@ if [ "${#WAYLAND_PLUGINS[@]}" -gt 0 ]; then
                    libwayland-cursor.so.0* libxkbcommon.so.0*; do
         while IFS= read -r f; do
             cp "$f" "$APPDIR/usr/lib/"
-        done < <(find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name "$pattern" 2>/dev/null)
+        done < <(find "$QT6_LIBS" -maxdepth 1 -name "$pattern" 2>/dev/null)
     done
     # Copy Wayland shell-integration plugins (xdg-shell etc).
     # Without these, Qt prints "No shell integration named 'xdg-shell' found"
