@@ -220,6 +220,15 @@ if(Qt6Test_FOUND)
     target_link_libraries(pengy_question_option_wrap_test PRIVATE Qt6::Core Qt6::Widgets Qt6::Test)
     add_test(NAME PengyQuestionOptionWrapTest COMMAND pengy_question_option_wrap_test)
 
+    # The pengy-cli invocation contract: where the prompt comes from (argv, a
+    # pipe, or nothing) and which conversation a run may load and save. Pure
+    # decision, no terminal or model needed; same table as PengyR's
+    # cli/src/main.rs and the Python edition's tests/test_cli_invocation.py.
+    add_executable(pengy_cli_invocation_test test_cli_invocation.cpp)
+    target_include_directories(pengy_cli_invocation_test PRIVATE ${CMAKE_SOURCE_DIR})
+    target_link_libraries(pengy_cli_invocation_test PRIVATE Qt6::Core)
+    add_test(NAME PengyCliInvocationTest COMMAND pengy_cli_invocation_test)
+
     add_executable(pengy_tests
         tests.cpp
         config.cpp

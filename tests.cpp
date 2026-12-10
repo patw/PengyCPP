@@ -258,6 +258,11 @@ static QString runCli(const QStringList& commands, int timeoutMs = 5000,
                      QString* stderrOut = nullptr) {
     QProcess proc;
     proc.setProgram(cliBin());
+    // -i is not decoration: this harness drives the REPL through a PIPE, and a
+    // piped stdin with no argv prompt is a single-shot prompt now (SPEC.md,
+    // "Invocation"). --interactive is the documented escape hatch for scripted
+    // /command sessions, which is exactly this.
+    proc.setArguments({"-i"});
     proc.setProcessEnvironment(QProcessEnvironment::systemEnvironment());
     proc.start();
     if (!proc.waitForStarted(2000)) return {};
@@ -7365,6 +7370,9 @@ private slots:
 
         QProcess proc;
         proc.setProgram(cliBin());
+        // The REPL is driven through a pipe here, so it needs the escape hatch:
+        // a piped stdin with no argv prompt is a single-shot prompt now.
+        proc.setArguments({"-i"});
         proc.setProcessEnvironment(QProcessEnvironment::systemEnvironment());
         proc.start();
         QVERIFY(proc.waitForStarted(2000));

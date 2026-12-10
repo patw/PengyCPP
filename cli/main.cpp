@@ -14,8 +14,11 @@
 #include <QTextStream>
 #include <QRegularExpression>
 #include <QSet>
+#include <QStringDecoder>
 #include <atomic>
 #include <chrono>
+#include <iostream>
+#include <iterator>
 #include <mutex>
 #include <thread>
 #include <cstdio>
@@ -30,6 +33,7 @@
 #  include <termios.h>
 #  include <unistd.h>
 #  include <sys/ioctl.h>
+#  include <sys/stat.h>
 #  include <csignal>
 #  include <fcntl.h>
 #  include <poll.h>
@@ -38,6 +42,7 @@
 #include "../config.h"
 #include "../chatmanager.h"
 #include "../llmclient.h"
+#include "invocation.h"
 #include "../taskmanager.h"
 #include "../tools.h"
 #include "../attachments.h"
@@ -804,6 +809,12 @@ public:
     QStringList searchTerms;  // the last /search's words, marked by /load <n> <msg#>
     bool        m_firstEventDone = false;
     bool        m_noSave = false;
+    /// This run may not inherit a conversation: --new, or --no-save without an
+    /// explicit --continue (which is what -c --no-save is for).
+    bool        m_fresh = false;
+    /// --continue: resume the newest chat. The only way a non-interactive run
+    /// inherits one.
+    bool        m_resume = false;
     /// Report a failed mid-turn save once, not per write.
     bool        m_saveWarned = false;
     /// Report the headless-confirmation notice once, not per tool call.
@@ -818,8 +829,16 @@ public:
     void exec(bool singleShot, const QString& singleShotMsg,
               bool noSave = false,
               const QString& modelOverride = {},
-              const QString& systemOverride = {}) {
+              const QString& systemOverride = {},
+              bool fresh = false,
+              bool resume = false,
+              const QString& firstLine = {}) {
         cfg = configLoad();
+        // Set before the chat is chosen below: newChatRecord() and the chat
+        // selection both depend on them.
+        m_noSave = noSave;
+        m_fresh  = fresh;
+        m_resume = resume;
 
         if (!modelOverride.isEmpty())
             cfg.model = modelOverride;
@@ -831,19 +850,23 @@ public:
         Tools::setDownloadMaxMb(cfg.downloadMaxMb);
         Tools::setImageLimits(cfg.imageMaxDimension, cfg.imageMaxMb, cfg.imageQuality);
 
-        if (singleShot && noSave) {
-            chat = QJsonObject{
-                {"id",         QUuid::createUuid().toString(QUuid::WithoutBraces)},
-                {"title",      "New Chat"},
-                {"messages",   QJsonArray()},
-                {"created_at", QDateTime::currentDateTime().toString("yyyy-MM-ddTHH:mm:ss")}
-            };
+        // Which conversation this run may touch. A single-shot run starts a new
+        // chat -- it must never inherit one just because a session happens to
+        // exist -- so the only way in is an explicit --continue. An ephemeral run
+        // must not even write the empty "New Chat" record, or there would be
+        // something for the next run to resume. --no-save loads nothing *unless*
+        // --continue asked for the last session: that is what `-c --no-save` is.
+        if (singleShot && m_resume) {
+            chat = newestChat();
+            if (chat.isEmpty()) {
+                err("Nothing to continue; starting a new chat.");
+                chat = newChatRecord("New Chat");
+            }
+        } else if (singleShot || m_fresh || (m_noSave && !m_resume)) {
+            chat = newChatRecord("New Chat");
         } else {
-            QJsonArray chats = chatsLoadIndex();
-            chat = chats.isEmpty()
-                       ? chatCreate("New Chat")
-                       : chatGet(chats.first().toObject()["id"].toString());
-            if (chat.isEmpty()) chat = chatCreate("New Chat");
+            chat = newestChat();
+            if (chat.isEmpty()) chat = newChatRecord("New Chat");
         }
 
         if (singleShot) {
@@ -859,7 +882,8 @@ public:
             QJsonArray msgs = chat["messages"].toArray();
             int msgCount = msgs.size();
             QString title = chat["title"].toString();
-            outln(dim("Chat: " + title + " (" + QString::number(msgCount) + " messages)"));
+            outln(dim("Chat: " + title + " (" + QString::number(msgCount) + " messages)" +
+                      (m_noSave ? "  (not saved)" : "")));
 
             // Show last user message as context
             for (int i = msgs.size() - 1; i >= 0; --i) {
@@ -878,6 +902,9 @@ public:
         outln();
 
         initReadline();
+        // A prompt alongside --interactive runs as the session's first line, so a
+        // scripted /command session and a one-line question share one entry point.
+        if (!firstLine.isEmpty()) dispatch(firstLine);
         for (;;) {
             // A message typed while the last turn ran goes out before we ask for
             // anything: that is the whole point of queueing it. A queue parked by
@@ -1079,6 +1106,29 @@ private:
             err("Chat history is not being saved (disk full, or the chat "
                 "directory is not writable). Continuing; the answer will still be shown.");
         }
+    }
+
+    /// A chat to work in: on disk normally, in memory when ephemeral.
+    ///
+    /// --no-save must leave the store untouched -- including the empty "New
+    /// Chat" record chatCreate() writes on the way in, which used to survive a
+    /// no-save run and be resumed by the next one.
+    QJsonObject newChatRecord(const QString& title) {
+        if (!m_noSave) return chatCreate(title);
+        return QJsonObject{
+            {"id",         QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"title",      title},
+            {"messages",   QJsonArray()},
+            {"created_at", QDateTime::currentDateTime().toString("yyyy-MM-ddTHH:mm:ss")}
+        };
+    }
+
+    /// The most recent saved chat, or an empty object (the index can outlive its
+    /// chat file, e.g. killed mid-write).
+    QJsonObject newestChat() {
+        QJsonArray chats = chatsLoadIndex();
+        if (chats.isEmpty()) return QJsonObject();
+        return chatGet(chats.first().toObject()["id"].toString());
     }
 
     // Append a message to the live chat and persist it immediately.
@@ -1407,7 +1457,7 @@ private:
             printHelp();
 
         } else if (cmd == "/new") {
-            chat = chatCreate("New Chat");
+            chat = newChatRecord("New Chat");
             outln(green("✓ New chat created."));
 
         } else if (cmd == "/show") {
@@ -1561,7 +1611,7 @@ private:
             QJsonArray msgs = elideOldToolResults(chat["messages"].toArray(), turns);
             chat["messages"] = msgs;
             int newCount = msgs.size();
-            chatSave(chat);
+            saveProgress();
             outln(green("Compacted: ") + "elided tool results older than " +
                   QString::number(turns) + " turns. (" +
                   QString::number(oldCount) + " -> " + QString::number(newCount) + " messages)");
@@ -1704,7 +1754,7 @@ private:
         QString oldTitle = chat["title"].toString();
         chat["title"] = arg;
         chat["title_source"] = kTitleSourceUser;
-        chatSave(chat);
+        saveProgress();
         outln(green("✓ Renamed: ") + bold(oldTitle) + " → " + bold(arg));
     }
 
@@ -1719,7 +1769,7 @@ private:
         QString oldTitle = chat["title"].toString();
         chat["title"] = r.title;
         chat["title_source"] = kTitleSourceModel;
-        chatSave(chat);
+        saveProgress();
         outln(green("✓ Renamed: ") + bold(sanitizeDisplay(oldTitle)) + " → " + bold(r.title));
     }
 
@@ -1818,7 +1868,7 @@ private:
         for (int i = 0; i < n && !msgs.isEmpty(); ++i)
             msgs = messagesRedactLast(msgs);
         chat["messages"] = msgs;
-        chatSave(chat);
+        saveProgress();
 
         int removed = before - msgs.size();
         outln(green(QString("✓ Redacted %1 message(s).").arg(removed)) +
@@ -2095,7 +2145,7 @@ private:
         chatDelete(id);
         outln(dim("Deleted: " + title));
         if (id == chat["id"].toString()) {
-            chat = chatCreate("New Chat");
+            chat = newChatRecord("New Chat");
             outln(dim("Started new chat."));
         }
     }
@@ -2119,6 +2169,42 @@ static QString requireValue(const QStringList& args, int& i, const QString& flag
     return args[++i];
 }
 
+// ── stdin: what it is, and all of it as one prompt ───────────────────
+//
+// The decision they feed lives in invocation.h (pure and tested); these two only
+// do the IO. A character device is never a prompt: /dev/null, a closed
+// descriptor and a service manager handing over nothing all land there.
+static StdinKind stdinKindForCli() {
+#ifdef Q_OS_UNIX
+    if (isatty(STDIN_FILENO)) return StdinKind::Terminal;
+    struct stat st = {};
+    if (fstat(STDIN_FILENO, &st) != 0) return StdinKind::Nothing;
+    return S_ISCHR(st.st_mode) ? StdinKind::Nothing : StdinKind::Prompt;
+#else
+    // Windows has no /dev/null to stat; NUL reads as an empty pipe, which the
+    // empty-prompt check turns into the same exit 2.
+    return stdinIsTerminal() ? StdinKind::Terminal : StdinKind::Prompt;
+#endif
+}
+
+/// Read all of stdin as one single-shot prompt. Returns false after reporting a
+/// read/decode error (the caller exits 2).
+static bool readPipedPrompt(QString* out) {
+    std::string data((std::istreambuf_iterator<char>(std::cin)),
+                      std::istreambuf_iterator<char>());
+    QByteArray bytes = QByteArray::fromStdString(data);
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString text = decoder(bytes);
+    if (decoder.hasError()) {
+        err("error: the prompt on stdin is not valid UTF-8");
+        return false;
+    }
+    QString trimmed = text;
+    while (trimmed.endsWith('\n')) trimmed.chop(1);
+    *out = trimmed;
+    return true;
+}
+
 int main(int argc, char* argv[]) {
     QCoreApplication app(argc, argv);
 
@@ -2133,10 +2219,19 @@ int main(int argc, char* argv[]) {
     QString modelOverride;
     QString systemOverride;
     QStringList promptArgs;
+    bool newFlag = false;
+    bool continueFlag = false;
+    bool interactiveFlag = false;
     for (int i = 0; i < args.size(); i++) {
         const QString& a = args[i];
         if (a == "--no-save") {
             noSave = true;
+        } else if (a == "-n" || a == "--new") {
+            newFlag = true;
+        } else if (a == "-c" || a == "--continue") {
+            continueFlag = true;
+        } else if (a == "-i" || a == "--interactive") {
+            interactiveFlag = true;
         } else if (a == "-v" || a == "--version") {
             outln(QString("Pengy v") + PENGY_VERSION);
             return 0;
@@ -2144,10 +2239,16 @@ int main(int argc, char* argv[]) {
             outln("Usage: pengy-cli [prompt...] [OPTIONS]");
             outln();
             outln("Arguments:");
-            outln("  prompt      Optional prompt for single-shot mode. If omitted, starts interactive mode.");
+            outln("  prompt      Optional prompt for single-shot mode. If omitted, a prompt is read");
+            outln("              from stdin when stdin is not a terminal; otherwise the REPL starts.");
             outln();
             outln("Options:");
-            outln("  --no-save        Don't persist single-shot chats to history.");
+            outln("  --no-save        Load nothing and save nothing: an empty, ephemeral chat.");
+            outln("  -n, --new        Start an empty chat and persist it normally.");
+            outln("  -c, --continue   Continue the most recent chat. The only way a");
+            outln("                   non-interactive run resumes one.");
+            outln("  -i, --interactive  Force the REPL even when stdin is not a terminal;");
+            outln("                   a prompt on argv runs as the session's first line.");
             outln("  --model NAME     Set the model to use (overrides config).");
             outln("  --system MSG     Set the system message (overrides config).");
             outln("  --output FORMAT  Output format: pretty, raw, json, silent (default: pretty).");
@@ -2180,14 +2281,31 @@ int main(int argc, char* argv[]) {
             promptArgs.append(a);
         }
     }
-    const bool singleShot = !promptArgs.isEmpty();
-    const QString msg     = singleShot ? promptArgs.join(' ') : QString();
+    // ── Which mode, and which conversation ─────────────────────────────
+    // argv, the pipe and the state flags all decide this, and none of them used
+    // to be announced: a prompt on stdin makes the run a filter (one single-shot
+    // turn that owns no history), and a non-terminal stdin with nothing on it is
+    // an error, never a REPL nobody can answer.
+    const StdinKind stdinKind = stdinKindForCli();
+    QString pipedText;
+    if (promptArgs.isEmpty() && !interactiveFlag && stdinKind == StdinKind::Prompt) {
+        if (!readPipedPrompt(&pipedText)) return 2;
+    }
+
+    InvocationPlan plan;
+    QString planError;
+    if (!planInvocation(promptArgs, newFlag, continueFlag, interactiveFlag, noSave,
+                        stdinKind, pipedText, &plan, &planError)) {
+        err("error: " + planError);
+        return 2;
+    }
 
     if (!configDir.isEmpty())
         setConfigDir(configDir);
 
     PengyCliApp cli;
     cli.m_outputMode = outputMode;
-    cli.exec(singleShot, msg, noSave, modelOverride, systemOverride);
-    return singleShot && cli.m_truncationFailed ? 1 : 0;
+    cli.exec(plan.singleShot, plan.prompt, plan.noSave, modelOverride, systemOverride,
+             plan.fresh, plan.resume, plan.singleShot ? QString() : plan.prompt);
+    return plan.singleShot && cli.m_truncationFailed ? 1 : 0;
 }

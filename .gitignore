@@ -3,6 +3,8 @@ build/
 build_macos/
 build_windows/
 build_test*/
+# Any other in-tree CMake build dir this repo has been pointed at by hand.
+build_*/
 appimage/Pengy.AppDir/
 Pengy.app/
 Pengy-Windows/

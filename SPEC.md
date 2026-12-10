@@ -252,7 +252,60 @@ pengy-cli "What is the capital of France?"
 pengy-cli --no-save "quick question"
 ```
 
-Flags (shared with the Python and Rust CLIs): `--no-save`, `--model NAME`, `--system MSG`, `--output pretty|raw|json|silent`, `--config-dir PATH`, `-v/--version`. `--model` and `--system` are in-memory overrides — they never modify `settings.json`.
+Flags (shared with the Python and Rust CLIs): `--no-save`, `-n/--new`, `-c/--continue`, `-i/--interactive`, `--model NAME`, `--system MSG`, `--output pretty|raw|json|silent`, `--config-dir PATH`, `-v/--version`. `--model` and `--system` are in-memory overrides — they never modify `settings.json`.
+
+### Invocation: where the prompt comes from
+
+*Conformance: required. The Python edition is the reference; its
+`tests/test_cli_invocation.py` drives this table end to end, and the pure
+decision in `cli/invocation.h` (`planInvocation`) is what
+`test_cli_invocation.cpp` checks row by row.*
+
+A prompt is read from argv, or from stdin when stdin is a pipe or a redirected
+file. Nothing is inferred from the *absence* of a prompt alone: a non-terminal
+stdin with nothing on it is an error, never a REPL nobody can see or answer.
+
+| stdin | prompt source | behaviour |
+|:--|:--|:--|
+| pipe or redirect, with content | stdin, as **one turn** | single-shot, **ephemeral** (fresh in-memory chat, nothing written) |
+| pipe or redirect, empty | — | **exit 2**, `error: no prompt given on argv or stdin` |
+| `/dev/null`, a closed descriptor, no stdin | — | **exit 2** — the cron/systemd case |
+| a terminal, no prompt | — | REPL, resuming the newest chat |
+| argv (`pengy-cli "q"`, `… -- "q"`) | argv | single-shot; history kept unless `--no-save` |
+| `-i` / `--interactive` | argv prompt runs as the session's first line | REPL (the escape hatch for scripted `/command` sessions) |
+
+Two rules carry the table, and both are easy to get wrong in a fix:
+
+1. **Ephemeral keys on the prompt's *source*, not on "stdin is not a TTY".** A
+   cron entry, a systemd unit and `< /dev/null` all run without a terminal, and a
+   caller that passes its prompt as argv must keep recording history there. A
+   prompt that arrived on stdin, and only that, makes the run ephemeral.
+2. **An explicit state flag beats the piped default.** `printf … | pengy-cli -c`
+   resumes and saves, and `-n` persists, because the caller asked.
+
+The whole pipe is one turn. The REPL reads a line at a time, so a three-line
+prompt used to become three API calls, each re-sending everything before it.
+
+### Chat state: `--no-save`, `--new`, `--continue`
+
+State is explicit in both directions. `--no-save` used to govern only the *write*
+side, so a script could avoid persisting a chat and still inherit a 400k-token
+conversation it never asked for; it now means "load nothing and save nothing",
+including the empty record `chatCreate()` used to leave behind.
+
+| invocation | loads | saves |
+|:--|:--|:--|
+| `pengy-cli` (terminal, no flags) | newest chat | yes |
+| `pengy-cli --new` | nothing | yes |
+| `pengy-cli --no-save` | **nothing** | **no** |
+| `pengy-cli --continue` | newest chat | yes |
+| `pengy-cli -c --no-save` | newest chat | no (read the last session, dirty nothing) |
+| `printf … \| pengy-cli` | nothing (piped default) | **no** (piped default) |
+| `printf … \| pengy-cli -c` | newest chat | yes (explicit beats the default) |
+
+In an ephemeral session nothing at all reaches the store — not the turn, not the
+mid-turn progress saves, not a `/rename`, `/redact`, `/compact` or `/new`. The
+chat lives in memory and is gone when the process exits.
 
 ### Interactive Mode
 
@@ -265,9 +318,10 @@ The `PengyCliApp` class drives `LlmClient::run()` on the main thread. Tool confi
 
 ### Single-Shot Mode
 
-1. Creates a throw-away chat (persisted unless `--no-save` is passed)
+1. Creates a throw-away chat (persisted unless `--no-save` is passed, or unless the prompt came from stdin)
 2. Sends the prompt, drives the conversation to completion, and exits
 3. Useful for scripting: `pengy-cli "summarize this file" && pengy-cli "translate to French"`
+4. Resumes a conversation only with `--continue` — a single-shot run never inherits one just because a session exists
 
 ### Slash Commands
 
