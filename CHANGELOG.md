@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.17.1 — 2026-12-10
 
 - **A piped prompt is one ephemeral turn, and `--no-save` finally means what its name says.** P1+P2 of `~/Personal/Research/pengy-cli-fixes.md`, ported from the Python edition, which measured the incident on behoserver 2026-12-08: a three-line prompt piped into `pengy-cli --no-save` inherited a 547-message, ~409k-token audit conversation and re-sent it once per line (2,829,782 prompt tokens, 6m02s) where the same prompt as an argv word cost 2,685 tokens and 31s. Same defect here, same shape: the dispatch was "no prompt on argv, therefore the REPL", so a pipe started a session that resumes the newest chat. Now the whole pipe is read to EOF and sent as **one** single-shot turn in a fresh in-memory chat that writes nothing at all — not the turn, not the mid-run progress saves, not a `/rename`, `/redact`, `/compact` or `/new`. A non-terminal stdin with nothing on it (`/dev/null`, a closed descriptor, a unit that forgot its prompt) exits **2** with `error: no prompt given on argv or stdin` instead of opening a REPL nobody can answer, and `-i/--interactive` forces the REPL with an argv prompt running as its first line.
 
