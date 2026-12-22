@@ -49,6 +49,7 @@ private:
     QLineEdit*  m_userLabel;
     QLineEdit*  m_assistantLabel;
     QCheckBox*  m_showNodeLabel;
+    QCheckBox*  m_streamReplies;
     QTextEdit*  m_systemMsg;
     QComboBox*  m_toolConfirm;
     QComboBox*  m_reasoningEffort;

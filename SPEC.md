@@ -441,12 +441,15 @@ The server prints its URL on startup; it does not auto-open a browser.
 
 | Type | Payload | Browser action |
 |------|---------|---------------|
-| `assistant_tool_calls` | `message` | Render the narration written alongside tool calls |
+| `assistant_tool_calls` | `message` | Render the narration written alongside tool calls (with its collapsible reasoning card when the message carries reasoning) |
+| `delta` | `text` | Append to the live assistant bubble: settled markdown blocks re-render, the growing tail stays plain text |
+| `reasoning_delta` | `text` | Append live thinking to the live reasoning card; hidden once answer text starts |
+| `stream_reset` | `message` | Discard the live bubble (mid-reply drop before the one retry); show a notice |
 | `tool_request` | `name`, `args`, `auto_approved` | Append tool card; if not auto-approved, show confirmation modal |
 | `question_request` / `question_result` | questions / answers | `ask_user_question` card |
 | `request_started` / `retrying` / `context_compacted` / `notice` | status fields / message | Status line during backoff; notice card |
 | `tool_result` | `content`, `declined` | Update tool card body and badge |
-| `final_response` | `html`, `usage`, `cumulative_usage` | Append assistant bubble; `cumulative_usage` (running total across the chat, via `chatAddUsage()`) updates the navbar token badge |
+| `final_response` | `html`, `usage`, `cumulative_usage` | Replace any live bubble with the assistant bubble (collapsible reasoning card when the message carries reasoning); `cumulative_usage` (running total across the chat, via `chatAddUsage()`) updates the navbar token badge |
 | `sudo_request` | `host` (string, or null for local) | Show sudo password modal naming the host |
 | `error` | `message` | Append error alert, re-enable input |
 | `keepalive` | — | SSE comment (`: keepalive`); browser ignores |
@@ -522,7 +525,7 @@ cleanDanglingToolCalls() removes orphaned tool_calls from history
 elideOldToolResults() replaces old tool content with [tool output from earlier turn elided] (if context_keep_turns > 0)
        │
        ▼
-LLM API call (non-streaming, full response at once)
+LLM API call (streamed by default; stream: false = one full response)
        │
        ├── No tool calls → render final response → save chat
        │
@@ -667,6 +670,7 @@ Shared with Python Pengy and PengyR at `~/.config/pengy/`.
 | `tool_confirmation` | string | `"none"` | `"all"` (YOLO), `"safe"` (read-only auto), `"none"` (prompt all) |
 | `reasoning_effort` | string | `""` | Passed as `reasoning_effort` on API calls when set (`none`…`max`; `""` = provider default) |
 | `preserve_reasoning` | bool | `false` | Keep reasoning fields on assistant messages sent back to the API |
+| `stream` | bool | `true` | Stream replies as they arrive (GUI, CLI, Web). `false` restores the classic all-at-once render; the persisted message is identical either way |
 | `context_keep_turns` | int | `0` | Recent turns whose tool results are kept; older ones elided. 0 = keep all |
 | `attachment_context_keep_turns` | int | `4` | Recent turns whose durable image attachments are resolved into provider requests; `0` sends no historical attachments |
 | `ui_scale` | int | `100` | Sets `QT_SCALE_FACTOR` on next launch (75/100/110/125/135/150/175/200); CLI ignores it |
@@ -819,7 +823,16 @@ REM → Pengy-Windows.zip
 
 **Schema compatibility:** Chat messages use the same JSON format as Python Pengy, so chats created in any version load in any other.
 
-**Non-streaming API calls:** The LLM client uses non-streaming completions (no `stream: true`). Full responses render at once. This simplifies the architecture and is acceptable because tool call round-trips dominate latency for agentic workflows.
+**Streaming by default, batch as fallback (v1.18.0):** `LlmParams.stream` (from the `stream` setting,
+default `true`) sends `stream: true` + `stream_options: {include_usage: true}` (a 400 on
+`stream_options` is retried once without it) and `syncPostStream` reads the SSE body into the
+ordinary completion JSON — content, reasoning fields, tool-call fragments keyed by index,
+finish_reason, usage — so every downstream check, the tool loop, retries and persistence run the
+batch code path unchanged. Deltas are view events only (`delta` / `reasoning_delta` /
+`stream_reset`, coalesced 64 chars / 0.05 s; a post-delta drop retries once then reports the
+`stream_interrupted` error with nothing partial saved). `streammarkdown.cpp` holds the shared
+settled-block rule (`streamMarkdownPrefix`). Same contract as the Python and Rust editions.
+`stream: false` restores batch requests exactly.
 
 **Sudo via `SUDO_ASKPASS` with QWaitCondition:** Same approach as Python Pengy — detect `sudo` in bash commands, prompt for password via `QInputDialog`, then rewrite every `sudo` to `sudo -A` and point `SUDO_ASKPASS` at a 0700 script in a private temp directory that `cat`s a 0600 password file beside it — never an environment variable, which every child of the command could print (see Sudo Password Flow above for why this replaced `sudo -S` on stdin). Password cached per LLM run. The main thread polls with a 100ms `QTimer` and shows the password dialog.
 

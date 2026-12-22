@@ -125,6 +125,11 @@ SettingsDialog::SettingsDialog(const Config& cfg, QWidget* parent)
     m_showNodeLabel->setToolTip("Shows e.g. 'Pengy (behopc)'. Useful when the same chats are shared between machines.");
     uiForm->addRow(labelWithTip("Chat labels:", "Shows e.g. 'Pengy (behopc)' as the assistant label. Useful when the same chats are shared between machines."), m_showNodeLabel);
 
+    m_streamReplies = new QCheckBox("Stream replies as they arrive");
+    m_streamReplies->setChecked(cfg.stream);
+    m_streamReplies->setToolTip("When checked, the reply is shown live as the model writes it; completed blocks format as they finish. Uncheck for the classic behaviour: wait for the whole reply, then render it once.");
+    uiForm->addRow(labelWithTip("Streaming:", "When checked, the reply is shown live as the model writes it. Uncheck for the classic all-at-once render."), m_streamReplies);
+
     auto* bulkRenameBtn = new QPushButton("Bulk Rename Chats");
     bulkRenameBtn->setObjectName("bulkRenameBtn");
     bulkRenameBtn->setToolTip("Generate a new title for every existing chat with the default model.");
@@ -478,6 +483,7 @@ SettingsDialog::SettingsDialog(const Config& cfg, QWidget* parent)
         m_config.assistantLabel = (assistantLabelText == configDefaultAssistantLabel())
             ? QString() : assistantLabelText;
         m_config.showNodeInLabel   = m_showNodeLabel->isChecked();
+        m_config.stream            = m_streamReplies->isChecked();
         m_config.llmTimeout        = m_llmTimeout->value();
         m_config.toolTimeout       = m_toolTimeout->value();
         m_config.toolOutputMaxChars = m_toolOutputMax->value();

@@ -15,7 +15,7 @@ Three interfaces, one agent:
 
 | **🐧 PengyCPP Desktop** | **🐧 PengyCPP CLI** | **🐧 PengyCPP Web** |
 |---|---|---|
-| Qt6 GUI with markdown rendering, sidebar with history & quick settings, file attachments | Terminal REPL with slash commands, single-shot mode for scripting | QTcpServer web UI with Bootstrap, responsive layout, SSE live streaming |
+| Qt6 GUI with markdown rendering, sidebar with history & quick settings, file attachments | Terminal REPL with slash commands, single-shot mode for scripting | QTcpServer web UI with Bootstrap, responsive layout, live-streamed replies |
 
 All three share the same core — same tools, same chat history, same config. Use whichever fits your flow.
 
@@ -66,6 +66,7 @@ The web UI is for single-user personal use. For remote access, put it behind ngi
 
 ## Features
 
+- **Streaming replies** — answers stream live in all three interfaces: markdown blocks format the moment they complete, and the model's thinking shows while it works. Prefer the classic render-at-once reply? Settings → UI → *Stream replies as they arrive*
 - **Local-first** — Defaults to a local Ollama endpoint (no API key, no account). Also works with llama.cpp, vLLM, LM Studio, OpenRouter, Groq, OpenAI, or any OpenAI-compatible endpoint
 - **16 built-in tools** — Read files and inspect images; write and edit files transactionally; run bash and Python; search the web; explore and glob your filesystem; track multi-step ops with structured to-do lists; ask clarifying questions
 - **Agentic workflow** — The LLM chains multiple tool calls per turn to accomplish complex tasks

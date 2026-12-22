@@ -141,6 +141,49 @@ static QString cliBin() {
 // LlmClient::run()'s inner QEventLoop pumps this server's slots, so both
 // can live on the test thread.
 
+// A canned chat-completion response replayed as SSE chunk frames; empty when
+// the body is not a completion (error shapes pass through as JSON).
+static QByteArray sseFromCompletion(const QByteArray& json) {
+    const QJsonObject root = QJsonDocument::fromJson(json).object();
+    const QJsonArray choices = root["choices"].toArray();
+    if (choices.isEmpty()) return QByteArray();
+    const QJsonObject choice = choices.first().toObject();
+    const QJsonObject msg = choice["message"].toObject();
+    const QString finish = choice["finish_reason"].toString("stop");
+    QByteArray out;
+    auto frame = [&out](const QJsonObject& delta, const QJsonValue& fr) {
+        QJsonObject chunk{
+            {"id", "chatcmpl-stub"}, {"object", "chat.completion.chunk"},
+            {"created", 0}, {"model", "stub"},
+            {"choices", QJsonArray{QJsonObject{
+                {"index", 0}, {"delta", delta}, {"finish_reason", fr}}}}};
+        out += "data: " + QJsonDocument(chunk).toJson(QJsonDocument::Compact) + "\n\n";
+    };
+    const QString rc = msg["reasoning_content"].toString();
+    if (!rc.isEmpty()) frame(QJsonObject{{"role", "assistant"}, {"reasoning_content", rc}}, QJsonValue());
+    const QString content = msg["content"].toString();
+    for (int i = 0; i < content.size(); i += 4) {
+        QJsonObject delta{{"content", content.mid(i, 4)}};
+        if (i == 0 && rc.isEmpty()) delta["role"] = "assistant";
+        frame(delta, QJsonValue());
+    }
+    for (const QJsonValue& tv : msg["tool_calls"].toArray()) {
+        const QJsonObject tc = tv.toObject();
+        const QJsonObject fn = tc["function"].toObject();
+        frame(QJsonObject{{"tool_calls", QJsonArray{QJsonObject{
+            {"index", 0}, {"id", tc["id"]}, {"type", tc["type"].toString("function")},
+            {"function", QJsonObject{{"name", fn["name"]}, {"arguments", fn["arguments"]}}}}}}}, QJsonValue());
+    }
+    frame(QJsonObject(), finish);
+    if (root.contains("usage"))
+        out += "data: " + QJsonDocument(QJsonObject{
+            {"id", "chatcmpl-stub"}, {"object", "chat.completion.chunk"},
+            {"created", 0}, {"model", "stub"}, {"choices", QJsonArray()},
+            {"usage", root["usage"]}}).toJson(QJsonDocument::Compact) + "\n\n";
+    out += "data: [DONE]\n\n";
+    return out;
+}
+
 class StubLlmServer : public QObject {
 public:
     QList<QByteArray>  responses;   // JSON bodies served in order
@@ -187,6 +230,7 @@ private:
 
         requests.append(QJsonDocument::fromJson(
             buf.mid(headerEnd + 4, contentLength)).object());
+        const bool wantsStream = requests.last().value("stream").toBool();
         m_bufs[sock].clear();
         if (silent) return; // hold the connection open so the client times out
         if (trickle) {
@@ -201,6 +245,20 @@ private:
             ? QByteArray(R"({"error": {"message": "stub exhausted"}})")
             : responses.takeFirst();
         int status = statuses.isEmpty() ? 200 : statuses.takeFirst();
+        // The clients stream by default: replay a canned completion as SSE.
+        if (status == 200 && wantsStream) {
+            const QByteArray sse = sseFromCompletion(body);
+            if (!sse.isEmpty()) {
+                QByteArray resp = QString(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    "Connection: close\r\n\r\n").toUtf8() + sse;
+                sock->write(resp);
+                sock->flush();
+                sock->disconnectFromHost();
+                if (stopAfterFirst) m_server.close();
+                return;
+            }
+        }
         QByteArray resp = QString(
             "HTTP/1.1 %1 %2\r\nContent-Type: application/json\r\n"
             "Content-Length: %3\r\nConnection: close\r\n\r\n")

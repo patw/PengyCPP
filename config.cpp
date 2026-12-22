@@ -74,6 +74,7 @@ QJsonObject Config::toJson() const {
     o["timestamps_in_provider_view"] = timestampsInProviderView;
     o["reasoning_effort"]   = reasoningEffort;
     o["preserve_reasoning"] = preserveReasoning;
+    o["stream"]             = stream;
     o["context_keep_turns"] = contextKeepTurns;
     o["auto_context_recovery"] = autoContextRecovery;
     o["recovery_keep_turns"] = recoveryKeepTurns;
@@ -123,6 +124,7 @@ Config Config::fromJson(const QJsonObject& o) {
     if (o.contains("timestamps_in_provider_view")) c.timestampsInProviderView = o["timestamps_in_provider_view"].toString("tools");
     if (o.contains("reasoning_effort"))   c.reasoningEffort   = o["reasoning_effort"].toString(c.reasoningEffort);
     if (o.contains("preserve_reasoning")) c.preserveReasoning = o["preserve_reasoning"].toBool(false);
+    if (o.contains("stream"))             c.stream             = o["stream"].toBool(true);
     if (o.contains("auto_context_recovery")) c.autoContextRecovery = o["auto_context_recovery"].toBool(true);
     if (o.contains("recovery_keep_turns")) c.recoveryKeepTurns = qMax(0, o["recovery_keep_turns"].toInt(3));
     if (o.contains("output_token_limit")) c.outputTokenLimit = qMax(0, o["output_token_limit"].toInt(0));

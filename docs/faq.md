@@ -28,6 +28,10 @@ No. PengyCPP connects only to the API endpoint you configure. No telemetry, no a
 
 ## Setup
 
+### Can I turn off streaming replies?
+
+Yes — Settings → UI → **Stream replies as they arrive** (or `"stream": false` in `settings.json`). Replies then arrive all at once, fully formatted, like earlier versions. The same setting applies to the desktop app, the web UI and the CLI; `pengy-cli --output json|raw|silent` and piped runs are always batched.
+
 ### How do I switch models?
 
 **GUI:** Click ⚙ → change the Model field → click Fetch Models.  

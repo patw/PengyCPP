@@ -764,6 +764,230 @@ static void applyThinkingOff(QJsonObject& payload, const QString& mechanism) {
     }
 }
 
+
+// ── Streaming transport (v1.18.0) ─────────────────────────────────────
+// Reads an SSE chat-completion stream into the ordinary completion JSON body
+// (content, reasoning fields, tool-call fragments keyed by index,
+// finish_reason, usage) so everything downstream runs the batch code path.
+// Emits coalesced `delta` / `reasoning_delta` view events on the way. The same
+// contract as the Python edition's _stream_request and PengyR's read_stream.
+static const QString STREAM_RESET_MESSAGE =
+    QStringLiteral("Connection dropped mid-reply — partial answer discarded, retrying once.");
+static const int STREAM_FLUSH_CHARS = 64;
+static const qint64 STREAM_FLUSH_MS = 50;
+
+static LlmResponse syncPostStream(const QUrl& url, const QByteArray& body,
+                                  const QString& apiKey, int timeoutMs,
+                                  const std::function<bool()>& isCancelled,
+                                  const LlmClient::EventFn& onEvent) {
+    QNetworkAccessManager mgr;
+    QNetworkRequest req(url);
+    req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    req.setRawHeader("Authorization", ("Bearer " + apiKey).toUtf8());
+    req.setRawHeader("api-key",       apiKey.toUtf8());
+    req.setTransferTimeout(timeoutMs);
+
+    const auto started = std::chrono::steady_clock::now();
+    QNetworkReply* reply = mgr.post(req, body);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    bool deadlineExpired = false;
+    QTimer deadline;
+    deadline.setSingleShot(true);
+    QObject::connect(&deadline, &QTimer::timeout, reply, [&] { deadlineExpired = true; reply->abort(); });
+    deadline.start(qMax(1, timeoutMs));
+    QTimer cancelPoll;
+    QObject::connect(&cancelPoll, &QTimer::timeout, reply, [&] { if (isCancelled()) reply->abort(); });
+    cancelPoll.start(100);
+
+    QString raw, content, reasoning;
+    QJsonValue reasoningDetails;
+    bool hasReasoningDetails = false;
+    struct ToolAcc { QString id, type, name, args; };
+    QMap<int, ToolAcc> toolCalls;
+    QString finishReason;
+    QJsonObject usage;
+    bool haveUsage = false;
+    QString completionId, completionModel;
+    qint64 completionCreated = 0;
+    QVector<QPair<QString, QString>> pending;   // (event type, text), arrival order
+    int pendingChars = 0;
+    qint64 lastFlushMs = QDateTime::currentMSecsSinceEpoch();
+    bool emitted = false;
+
+    auto drain = [&]() {
+        QVector<QPair<QString, QString>> runs;
+        for (const auto& p : pending) {
+            if (!runs.isEmpty() && runs.last().first == p.first) runs.last().second += p.second;
+            else runs.append(p);
+        }
+        pending.clear();
+        for (const auto& r : runs)
+            onEvent(QJsonObject{{"type", r.first}, {"text", r.second}});
+    };
+
+    auto handleBlock = [&](const QString& block) {
+        QString data;
+        for (const QString& line : block.split('\n')) {
+            if (!line.startsWith("data:")) continue;
+            QString rest = line.mid(5);
+            if (rest.startsWith(' ')) rest = rest.mid(1);
+            if (!data.isEmpty()) data += '\n';
+            data += rest;
+        }
+        data = data.trimmed();
+        if (data.isEmpty() || data == QLatin1String("[DONE]")) return;
+        QJsonDocument d = QJsonDocument::fromJson(data.toUtf8());
+        if (!d.isObject()) return;
+        const QJsonObject v = d.object();
+        if (completionId.isEmpty()) {
+            completionId = v["id"].toString();
+            completionModel = v["model"].toString();
+            completionCreated = qint64(v["created"].toDouble());
+        }
+        if (v.contains("usage") && v["usage"].isObject()) {
+            usage = v["usage"].toObject();
+            haveUsage = true;
+        }
+        const QJsonArray choices = v["choices"].toArray();
+        if (choices.isEmpty()) return;
+        const QJsonObject choice = choices.first().toObject();
+        if (choice["finish_reason"].isString() && !choice["finish_reason"].toString().isEmpty())
+            finishReason = choice["finish_reason"].toString();
+        const QJsonObject delta = choice["delta"].toObject();
+        const QString rc = delta["reasoning_content"].toString();
+        if (!rc.isEmpty()) {
+            reasoning += rc;
+            pending.append({QStringLiteral("reasoning_delta"), rc});
+            pendingChars += rc.size();
+        }
+        if (delta.contains("reasoning_details") && !delta["reasoning_details"].isNull()) {
+            const QJsonValue rd = delta["reasoning_details"];
+            if (rd.isArray() && reasoningDetails.isArray()) {
+                QJsonArray a = reasoningDetails.toArray();
+                for (const QJsonValue& x : rd.toArray()) a.append(x);
+                reasoningDetails = a;
+            } else {
+                reasoningDetails = rd;
+            }
+            hasReasoningDetails = true;
+        }
+        const QString text = delta["content"].toString();
+        if (!text.isEmpty()) {
+            content += text;
+            pending.append({QStringLiteral("delta"), text});
+            pendingChars += text.size();
+        }
+        for (const QJsonValue& tcv : delta["tool_calls"].toArray()) {
+            const QJsonObject tc = tcv.toObject();
+            ToolAcc& acc = toolCalls[tc["index"].toInt(0)];
+            if (acc.id.isEmpty()) acc.id = tc["id"].toString();
+            if (!tc["type"].toString().isEmpty()) acc.type = tc["type"].toString();
+            const QJsonObject fn = tc["function"].toObject();
+            acc.name += fn["name"].toString();
+            acc.args += fn["arguments"].toString();
+        }
+        if (!pending.isEmpty()) {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            if (pendingChars >= STREAM_FLUSH_CHARS || now - lastFlushMs >= STREAM_FLUSH_MS) {
+                drain();
+                pendingChars = 0;
+                lastFlushMs = now;
+                emitted = true;
+            }
+        }
+    };
+
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [&] {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (code < 200 || code >= 300) return;   // an error body is read at the end
+        raw += QString::fromUtf8(reply->readAll());
+        for (;;) {
+            const int sep = raw.indexOf("\n\n");
+            if (sep < 0) break;
+            const QString block = raw.left(sep);
+            raw.remove(0, sep + 2);
+            handleBlock(block);
+        }
+    });
+
+    loop.exec();
+
+    LlmResponse resp;
+    const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    resp.httpStatus = code;
+    const auto qtError = reply->error();
+    resp.transportTimeout = (deadlineExpired || qtError == QNetworkReply::TimeoutError
+                             || qtError == QNetworkReply::ProxyTimeoutError);
+    resp.transportFailure = (qtError != QNetworkReply::NoError);
+    resp.requestSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+
+    if (code >= 200 && code < 300) {
+        if (resp.transportFailure) {
+            // The stream broke after the 2xx began: the partial is discarded by
+            // the caller (stream_reset) and one fresh retry is allowed.
+            resp.streamInterrupted = true;
+            resp.streamEmitted = emitted;
+            reply->deleteLater();
+            return resp;
+        }
+        if (!pending.isEmpty()) drain();
+        QJsonObject message{{"role", "assistant"}};
+        message["content"] = content.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(content);
+        if (!reasoning.isEmpty()) message["reasoning_content"] = reasoning;
+        if (hasReasoningDetails) message["reasoning_details"] = reasoningDetails;
+        if (!toolCalls.isEmpty()) {
+            QJsonArray calls;
+            int i = 0;
+            for (auto it = toolCalls.constBegin(); it != toolCalls.constEnd(); ++it, ++i) {
+                const ToolAcc& acc = it.value();
+                calls.append(QJsonObject{
+                    {"id", acc.id.isEmpty() ? QString("call_%1").arg(i) : acc.id},
+                    {"type", acc.type.isEmpty() ? QStringLiteral("function") : acc.type},
+                    {"function", QJsonObject{{"name", acc.name}, {"arguments", acc.args}}},
+                });
+            }
+            message["tool_calls"] = calls;
+        }
+        QJsonObject bodyObj{
+            {"id", completionId.isEmpty() ? QStringLiteral("stream") : completionId},
+            {"object", "chat.completion"},
+            {"created", double(completionCreated)},
+            {"model", completionModel},
+            {"choices", QJsonArray{QJsonObject{
+                {"index", 0},
+                {"finish_reason", finishReason.isEmpty() ? QStringLiteral("stop") : finishReason},
+                {"message", message},
+            }}},
+        };
+        if (haveUsage) bodyObj["usage"] = usage;
+        resp.body = QJsonDocument(bodyObj).toJson(QJsonDocument::Compact);
+        reply->deleteLater();
+        return resp;
+    }
+
+    // Non-2xx: the same error shape syncPost produces.
+    if (reply->isOpen()) resp.body = reply->readAll();
+    if (reply->hasRawHeader("retry-after-ms")) {
+        bool ok = false;
+        const double ms = reply->rawHeader("retry-after-ms").toDouble(&ok);
+        if (ok && std::isfinite(ms) && ms >= 0)
+            resp.retryAfterHeader = QString::number(ms / 1000.0);
+    } else if (reply->hasRawHeader("retry-after")) {
+        resp.retryAfterHeader = QString::fromUtf8(reply->rawHeader("retry-after"));
+    }
+    QJsonDocument doc = QJsonDocument::fromJson(resp.body);
+    if (!doc.isObject() || !doc.object().contains("error")) {
+        QString detail = QString::fromUtf8(resp.body).trimmed();
+        if (detail.isEmpty()) detail = reply->errorString();
+        resp.body = QJsonDocument(QJsonObject{
+            {"error", QJsonObject{{"message", detail}}}
+        }).toJson();
+    }
+    reply->deleteLater();
+    return resp;
+}
+
 void LlmClient::run(const LlmParams& params,
                     EventFn   onEvent,
                     ConfirmFn onConfirm,
@@ -909,12 +1133,18 @@ void LlmClient::run(const LlmParams& params,
         }
 
         if(thinkingDisabled)applyThinkingOff(payload,thinkingOff);
+        if (params.stream) {
+            payload["stream"] = true;
+            payload["stream_options"] = QJsonObject{{"include_usage", true}};
+        }
 
         // ── API call with 429 / 529 exponential backoff ──────────
         LlmResponse lastResp;
         bool gotSuccess = false;
         int rateRetries = 0;
         int transientRetries = 0;
+        // A mid-reply stream drop gets exactly one fresh retry.
+        bool midStreamRetryUsed = false;
         // The provider answer that started this retry chain.  Reported when a
         // retry itself fails with nothing more informative, so the retries never
         // change what the user is told about the failure they care about.
@@ -939,9 +1169,30 @@ void LlmClient::run(const LlmParams& params,
                                     ? std::optional<quint64>(window->tokens)
                                     : std::nullopt,
                                 params.recovery.outputLimit, params.recovery.outputParameter);
-            lastResp = syncPost(url, QJsonDocument(payload).toJson(QJsonDocument::Compact),
-                                params.apiKey, params.llmTimeout * 1000, isCancelled);
+            if (params.stream)
+                lastResp = syncPostStream(url, QJsonDocument(payload).toJson(QJsonDocument::Compact),
+                                          params.apiKey, params.llmTimeout * 1000, isCancelled, onEvent);
+            else
+                lastResp = syncPost(url, QJsonDocument(payload).toJson(QJsonDocument::Compact),
+                                    params.apiKey, params.llmTimeout * 1000, isCancelled);
             if (isCancelled()) return;
+
+            if (lastResp.streamInterrupted) {
+                // A mid-reply drop: the partial answer is discarded (the
+                // frontends clear their live bubble) before the one retry.
+                if (lastResp.streamEmitted)
+                    onEvent(QJsonObject{{"type", "stream_reset"}, {"message", STREAM_RESET_MESSAGE}});
+                if (!midStreamRetryUsed) {
+                    midStreamRetryUsed = true;
+                    continue;
+                }
+                onEvent(QJsonObject{
+                    {"type", "error"},
+                    {"kind", "stream_interrupted"},
+                    {"message", QStringLiteral("The connection dropped mid-reply and the retry dropped too; the partial answer was not saved.")},
+                });
+                return;
+            }
 
             QJsonObject body = QJsonDocument::fromJson(lastResp.body).object();
 
@@ -991,6 +1242,12 @@ void LlmClient::run(const LlmParams& params,
             }
 
             const QString detail = errorDetail(body, lastResp.body);
+            if (params.stream && code == 400 && payload.contains("stream_options")
+                    && lastResp.body.toLower().contains("stream_options")) {
+                // An endpoint that rejects stream_options still streams.
+                payload.remove("stream_options");
+                continue;
+            }
             // Retry the outgoing copy only. Preserve stored history, prior
             // context reductions, and opaque reasoning/tool continuation state.
             if (isImageInputError(code, body, detail) && !isContextLimitError(code, body, detail)

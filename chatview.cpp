@@ -1,4 +1,5 @@
 #include "chatview.h"
+#include "streammarkdown.h"
 #include <algorithm>
 #include "imagepreview.h"
 #include "imagesave.h"
@@ -98,6 +99,7 @@ img { max-width:600px; }
 .tool-link { color:%5; text-decoration:none; font-weight:bold; }
 .tool-pre { background-color:%13; color:%14; padding:4px; margin:2px 0; font-size:0.9em; }
 .muted { color:%16; }
+.stream-incomplete { color:%16; font-size:0.85em; margin-top:4px; }
 .declined { color:%17; }
 .reasoning-card { border:1px solid %18; padding:6px 10px; margin:6px 0; background-color:%19; }
 .reasoning-link { color:%20; text-decoration:none; font-weight:bold; }
@@ -217,6 +219,108 @@ void ChatView::appendMessage(const QString& role, const QJsonValue& content, boo
         render();
 }
 
+// ── live streaming (transient view state; never persisted) ───────────
+
+int ChatView::streamIndex() const {
+    for (int i = m_messages.size() - 1; i >= 0; --i) {
+        const QJsonObject msg = m_messages.at(i).toObject();
+        if (msg["streaming"].toBool() && !msg.contains("incomplete")) return i;
+    }
+    return -1;
+}
+
+void ChatView::streamAppend(const QString& text, bool doRender) {
+    if (text.isEmpty()) return;
+    int idx = streamIndex();
+    if (idx < 0) {
+        QJsonObject msg;
+        msg["role"] = "assistant";
+        msg["streaming"] = true;
+        msg["content"] = text;
+        m_messages.append(msg);
+        m_htmlCache.append(QString());
+        m_streamReasoningState = 0;
+    } else {
+        QJsonObject msg = m_messages.at(idx).toObject();
+        msg["content"] = msg["content"].toString() + text;
+        m_messages[idx] = msg;
+        invalidate(idx);
+    }
+    if (doRender) render();
+}
+
+void ChatView::streamAppendReasoning(const QString& text, bool doRender) {
+    if (text.isEmpty()) return;
+    int idx = streamIndex();
+    if (idx < 0) {
+        QJsonObject msg;
+        msg["role"] = "assistant";
+        msg["streaming"] = true;
+        msg["content"] = "";
+        m_messages.append(msg);
+        m_htmlCache.append(QString());
+        m_streamReasoningState = 0;
+        idx = m_messages.size() - 1;
+    }
+    QJsonObject msg = m_messages.at(idx).toObject();
+    msg["reasoning_content"] = msg["reasoning_content"].toString() + text;
+    m_messages[idx] = msg;
+    invalidate(idx);
+    if (doRender) render();
+}
+
+bool ChatView::streamDiscard(bool doRender) {
+    int idx = streamIndex();
+    if (idx < 0) return false;
+    m_messages.removeAt(idx);
+    if (idx < m_htmlCache.size()) m_htmlCache.removeAt(idx);
+    m_streamReasoningState = 0;
+    if (doRender) render();
+    return true;
+}
+
+bool ChatView::streamMarkIncomplete(const QString& note) {
+    int idx = streamIndex();
+    if (idx < 0) return false;
+    QJsonObject msg = m_messages.at(idx).toObject();
+    msg["incomplete"] = note;
+    m_messages[idx] = msg;
+    invalidate(idx);
+    return true;
+}
+
+QString ChatView::renderStreaming(const QString& content) const {
+    const int cut = streamMarkdownPrefix(content);
+    const QString committed = content.left(cut);
+    const QString tail = content.mid(cut);
+    if (!committed.isEmpty() && committed != m_streamCommittedText) {
+        m_streamCommittedText = committed;
+        m_streamCommittedHtml = markdownToHtml(committed);
+    }
+    QString tailHtml = escapeHtml(tail);
+    tailHtml.replace("\n", "<br>");
+    return m_streamCommittedHtml + tailHtml;
+}
+
+void ChatView::toggleReasoning(int idx) {
+    if (idx < 0 || idx >= m_messages.size()) return;
+    const QJsonObject msg = m_messages.at(idx).toObject();
+    if (msg["streaming"].toBool()) {
+        // Live bubble: auto state first, then a manual click overrides it for
+        // the rest of the turn.
+        bool current;
+        if (m_streamReasoningState == 0) current = msg["content"].toString().isEmpty();
+        else current = m_streamReasoningState > 0;
+        m_streamReasoningState = current ? -1 : 1;
+    } else if (m_expandedReasoning.contains(idx)) {
+        m_expandedReasoning.remove(idx);
+    } else {
+        m_expandedReasoning.insert(idx);
+    }
+    invalidate(idx);
+    render();
+}
+
 void ChatView::renderNow() {
     // force: a caller that re-renders on purpose (tab opened, chat redacted)
     // must not be told to wait for a scrollbar drag to finish.
@@ -311,13 +415,7 @@ void ChatView::mousePressEvent(QMouseEvent* event) {
             bool ok;
             int idx = anchor.mid(QString("reasoning://").length()).toInt(&ok);
             if (ok) {
-                if (m_expandedReasoning.contains(idx)) {
-                    m_expandedReasoning.remove(idx);
-                } else {
-                    m_expandedReasoning.insert(idx);
-                }
-                invalidate(idx);
-                render();
+                toggleReasoning(idx);
                 return;
             }
         }
@@ -575,6 +673,9 @@ void ChatView::invalidate(int idx) {
 
 void ChatView::invalidateAll() {
     m_htmlCache.fill(QString());
+    // The settled-block HTML bakes theme colours, so it goes with the cache.
+    m_streamCommittedText.clear();
+    m_streamCommittedHtml.clear();
 }
 
 int ChatView::toolBlockIndex(const QString& toolCallId) const {
@@ -638,16 +739,37 @@ QString ChatView::renderMessage(const QJsonObject& msg, int idx) const {
 
     } else if (role == "assistant") {
         QString content = msg["content"].toString();
-        if (content.isEmpty()) return "";
+        const bool streaming = msg["streaming"].toBool();
+        if (content.isEmpty() && !streaming) return "";
         QString parts;
         if (msg.contains("reasoning_content")) {
-            parts += renderReasoningBlock(msg["reasoning_content"].toString(), idx);
+            int override = -1;
+            if (streaming) {
+                // Live reasoning: expanded while it is the thing being
+                // generated, auto-collapsed once answer text starts. A manual
+                // click on the card overrides the auto state for the turn.
+                if (m_streamReasoningState > 0) override = 1;
+                else if (m_streamReasoningState < 0) override = 0;
+                else override = content.isEmpty() ? 1 : 0;
+            }
+            parts += renderReasoningBlock(msg["reasoning_content"].toString(), idx, override);
+        }
+        QString bodyHtml;
+        if (streaming) {
+            bodyHtml = renderStreaming(content);
+            if (msg.contains("incomplete")) {
+                bodyHtml += QString("<div class='stream-incomplete'>%1</div>")
+                               .arg(escapeHtml(msg["incomplete"].toString()));
+            }
+        } else {
+            bodyHtml = markdownToHtml(content);
         }
         parts += QString(
             "<p class='role-assistant'>%1</p>"
             "<div style='margin:2px 0 10px 0;'>%2</div>"
-        ).arg(escapeHtml(m_assistantLabel), m_hitMarks.contains(idx) ? markSearchTerms(markdownToHtml(content), m_hitMarks.value(idx))
-                                       : markdownToHtml(content));
+        ).arg(escapeHtml(m_assistantLabel), m_hitMarks.contains(idx) && !streaming
+                                                ? markSearchTerms(bodyHtml, m_hitMarks.value(idx))
+                                                : bodyHtml);
         return parts;
 
     } else if (role == "tool_block") {
@@ -663,8 +785,8 @@ QString ChatView::renderMessage(const QJsonObject& msg, int idx) const {
     return "";
 }
 
-QString ChatView::renderReasoningBlock(const QString& reasoning, int idx) const {
-    bool expanded = m_expandedReasoning.contains(idx);
+QString ChatView::renderReasoningBlock(const QString& reasoning, int idx, int expandedOverride) const {
+    bool expanded = expandedOverride >= 0 ? expandedOverride != 0 : m_expandedReasoning.contains(idx);
     QString arrow = expanded ? "&#9660;" : "&#9654;";
 
     // First line preview for collapsed state

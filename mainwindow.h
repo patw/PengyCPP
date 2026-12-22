@@ -38,6 +38,11 @@ struct TabSession {
     /// Messages typed while this tab's turn was running. Memory only: a message
     /// that was never sent must not appear in chats.json as if it had been.
     MessageQueue queue;
+    /// Live streaming: received but not yet painted, and whether the flush
+    /// timer is armed. View state only -- never read by persistence.
+    QString streamPending;
+    QString streamReasoningPending;
+    bool streamFlushScheduled = false;
 };
 
 class MainWindow : public QMainWindow {
@@ -118,6 +123,8 @@ private:
     bool sessionBusy(TabSession* session) const;
     void handleToolConfirm(TabSession* session, const QJsonObject& toolRequest);
     void handleFinalResponse(TabSession* session, const QJsonObject& response);
+    void flushStream(TabSession* session);
+    static void endStream(TabSession* session);
     void showTurnError(TabSession* session, const QString& text);
     void handleQuestionRequest(TabSession* session, const QJsonObject& event);
     void updateQuickSettingsFor(TabSession* session);

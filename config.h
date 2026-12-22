@@ -27,6 +27,9 @@ struct Config {
     QString timestampsInProviderView = "tools";
     QString reasoningEffort;
     bool preserveReasoning   = false;
+    // Stream replies as they arrive (GUI, CLI, Web). Default on; false restores
+    // the classic all-at-once render. The persisted message is identical either way.
+    bool stream              = true;
     int  contextKeepTurns    = 0;
     bool autoContextRecovery = true;
     int recoveryKeepTurns = 3;

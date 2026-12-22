@@ -31,6 +31,11 @@ public:
     // chat was redacted since the search ran).
     bool revealHits(const QList<int>& sources, const QStringList& terms);
     void renderNow();
+    // ── live streaming (transient view state; never persisted) ───────
+    void streamAppend(const QString& text, bool doRender = true);
+    void streamAppendReasoning(const QString& text, bool doRender = true);
+    bool streamDiscard(bool doRender = true);
+    bool streamMarkIncomplete(const QString& note);
     void clear();
     void applyTheme(const Theme& theme, int scale = 100);
     // Human / assistant role labels, derived from config by MainWindow. The
@@ -99,7 +104,10 @@ private:
     int toolBlockIndex(const QString& toolCallId) const;
     QString renderMessage(const QJsonObject& msg, int idx) const;
     QString renderToolBlock(const QJsonObject& msg) const;
-    QString renderReasoningBlock(const QString& reasoning, int idx) const;
+    QString renderReasoningBlock(const QString& reasoning, int idx, int expandedOverride = -1) const;
+    int streamIndex() const;
+    QString renderStreaming(const QString& content) const;
+    void toggleReasoning(int idx);
     QString markdownToHtml(const QString& md) const;
     QString convertMarkdownTables(const QString& md) const;
     QString convertMarkdownBlocks(const QString& html) const;
@@ -128,6 +136,12 @@ private:
     QList<QString> m_htmlCache;
     QSet<QString> m_expandedTools;
     QSet<int> m_expandedReasoning;
+    // Live streaming bubble state: the settled markdown already rendered, and
+    // the reasoning card's live state (0 = auto: expanded while thinking,
+    // collapsed once answer text starts; +1 user-expanded; -1 user-collapsed).
+    mutable QString m_streamCommittedText;
+    mutable QString m_streamCommittedHtml;
+    int m_streamReasoningState = 0;
     // Search hits being shown: view index -> words to mark (see revealHits).
     QMap<int, QStringList> m_hitMarks;
 

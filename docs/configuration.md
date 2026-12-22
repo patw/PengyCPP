@@ -17,6 +17,7 @@ PengyCPP stores its settings in `~/.config/pengy/settings.json`. This file is sh
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `reasoning_effort` | string | `""` | For models that support it: `none`, `low`, `medium`, `high`, `xhigh`, `max`. Empty string uses the provider default. |
+| `stream` | bool | `true` | Stream replies as they arrive (GUI, CLI, Web). Turn it off (Settings → UI → **Stream replies as they arrive**) for the classic render-at-once reply. The stored message is identical either way. |
 | `preserve_reasoning` | bool | `false` | When true, keeps the model's raw reasoning/chain-of-thought in the chat history. |
 | `tool_timeout` | int | `300` | Max seconds a tool can run before being killed. `-1` = no timeout. |
 | `tool_output_max_chars` | int | `250000` | Max characters in tool output before head+tail snipping kicks in. `0` = no limit. |

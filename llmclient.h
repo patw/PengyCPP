@@ -19,6 +19,10 @@ struct LlmParams {
     QString   toolConfirmation; // "all" | "safe" | "none"
     QString   reasoningEffort;  // empty = provider default / omit
     bool      preserveReasoning = false;
+    // Stream the completion (SSE) and emit `delta` / `reasoning_delta` view
+    // events while it arrives. The assembled body is the ordinary completion
+    // shape, so everything downstream is unchanged. Frontends pass config.stream.
+    bool      stream            = false;
     int       llmTimeout        = 300;
     // Headless run (no TTY to ask with): a declined tool is reported to the
     // model as "no user available", not as a user refusal.
@@ -49,6 +53,11 @@ struct LlmResponse {
     // once this endpoint has answered in this session: mid-task that means a
     // dropped route, first contact means the endpoint is not there.
     bool        transportFailure = false;
+    // Streaming: the stream broke mid-reply (after the 2xx status). The caller
+    // sends a `stream_reset` notice when `streamEmitted` (deltas were shown),
+    // retries once, then reports the stream_interrupted error.
+    bool        streamInterrupted = false;
+    bool        streamEmitted = false;
 };
 
 // ── Failed turns ─────────────────────────────────────────────────────

@@ -28,6 +28,8 @@ Pengy works with any OpenAI-compatible API. Here are the providers and configura
 | Reasoning effort | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
 | Vision/images | ✅ | ✅ | ⚠️ model-dep. | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
+PengyCPP streams replies by default (`stream: true`). Every provider above supports SSE streaming; if a proxy or gateway in front of one mishandles it, turn streaming off in Settings → UI (or set `"stream": false` in `settings.json`) and replies arrive in one batch instead.
+
 ## Using Claude directly, without a proxy
 
 Pengy speaks the OpenAI chat completions wire format only. That is still enough

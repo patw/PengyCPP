@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Pengy VERSION 1.17.1 LANGUAGES CXX)
+project(Pengy VERSION 1.18.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,7 @@ add_executable(pengy-cli
     taskmanager.cpp
     tools.cpp
     llmclient.cpp
+    streammarkdown.cpp
     titlegen.cpp
     chatsearch.cpp
     image_utils.cpp
@@ -60,6 +61,7 @@ add_executable(pengy-web
     taskmanager.cpp
     tools.cpp
     llmclient.cpp
+    streammarkdown.cpp
     titlegen.cpp
     chatsearch.cpp
     image_utils.cpp
@@ -82,6 +84,7 @@ add_executable(pengy WIN32
     taskmanager.cpp
     tools.cpp
     llmclient.cpp
+    streammarkdown.cpp
     titlegen.cpp
     chatsearch.cpp
     image_utils.cpp
@@ -156,6 +159,7 @@ if(Qt6Test_FOUND)
     add_executable(pengy_chatview_test
         test_chatview_scroll.cpp
         chatview.cpp
+        streammarkdown.cpp
         attachments.cpp
         config.cpp
         image_utils.cpp
@@ -174,6 +178,11 @@ if(Qt6Test_FOUND)
     add_executable(pengy_messagequeue_test test_messagequeue.cpp)
     target_link_libraries(pengy_messagequeue_test PRIVATE Qt6::Core)
     add_test(NAME PengyMessageQueueTest COMMAND pengy_messagequeue_test)
+
+    # The streaming settled-block rule (shared contract with Python/Rust).
+    add_executable(pengy_streammarkdown_test test_streammarkdown.cpp streammarkdown.cpp)
+    target_link_libraries(pengy_streammarkdown_test PRIVATE Qt6::Core)
+    add_test(NAME PengyStreamMarkdownTest COMMAND pengy_streammarkdown_test)
 
     # The composer's queue strip and the Enter/Up/Down keys that drive it.
     add_executable(pengy_chatinput_queue_test test_chatinput_queue.cpp chatinput.cpp)
@@ -236,6 +245,7 @@ if(Qt6Test_FOUND)
         taskmanager.cpp
         tools.cpp
         llmclient.cpp
+    streammarkdown.cpp
         titlegen.cpp
         chatsearch.cpp
         chattitle.cpp

@@ -1,3 +1,4 @@
+#include "../streammarkdown.h"
 #include <QCoreApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -91,6 +92,14 @@ static bool stdinIsTerminal() {
     return isatty(STDIN_FILENO);
 #else
     return _isatty(_fileno(stdin));
+#endif
+}
+
+static bool stdoutIsTerminal() {
+#ifdef Q_OS_UNIX
+    return isatty(STDOUT_FILENO);
+#else
+    return _isatty(_fileno(stdout));
 #endif
 }
 
@@ -824,6 +833,11 @@ public:
     /// One-shot run: any SIGINT/SIGTERM/SIGHUP ends the process, never just the turn.
     bool        m_singleShot = false;
     QString     m_outputMode = "pretty";
+    // Live streaming state (pretty TTY only; see m_streamEnabled).
+    bool        m_streamEnabled = false;
+    QString     m_streamText;
+    QString     m_streamReasoning;
+    bool        m_streamLive = false;
     bool        m_truncationFailed = false;
 
     void exec(bool singleShot, const QString& singleShotMsg,
@@ -1050,7 +1064,19 @@ private:
             out(dim("Thinking..."));
 
         LlmClient client;
-        LlmParams params{cfg.baseUrl, cfg.apiKey, cfg.model, sendMsgs, cfg.toolConfirmation, cfg.reasoningEffort, cfg.preserveReasoning, cfg.llmTimeout};
+        // Streaming is a pretty-terminal feature; machine-readable modes and
+        // piped runs stay batched.
+        m_streamEnabled = cfg.stream && m_outputMode == "pretty" && stdoutIsTerminal();
+        LlmParams params;
+        params.baseUrl = cfg.baseUrl;
+        params.apiKey = cfg.apiKey;
+        params.model = cfg.model;
+        params.messages = sendMsgs;
+        params.toolConfirmation = cfg.toolConfirmation;
+        params.reasoningEffort = cfg.reasoningEffort;
+        params.preserveReasoning = cfg.preserveReasoning;
+        params.llmTimeout = cfg.llmTimeout;
+        params.stream = m_streamEnabled;
         // Headless run: the core tells the model "no user available" rather than
         // "declined by user" when a tool needs confirming and there is no TTY.
         params.noUserAvailable = !stdinIsTerminal();
@@ -1139,6 +1165,32 @@ private:
         saveProgress();
     }
 
+    // ── live streaming region (pretty TTY only) ──────────────────
+    // The cursor is saved once at the start of the reply region; each redraw
+    // restores it and clears to the end of the screen, so the region can grow
+    // without line accounting (and without touching what scrolled above it).
+    // Settled markdown blocks render through the terminal markdown renderer;
+    // the growing tail prints as plain text.
+    void paintStream() {
+        if (!m_streamLive) { out(QStringLiteral("\x1b[s")); m_streamLive = true; }
+        out(QStringLiteral("\x1b[u\x1b[J"));
+        if (!m_streamReasoning.isEmpty() && m_streamText.isEmpty())
+            outln(dim(m_streamReasoning));
+        if (!m_streamText.isEmpty()) {
+            const int cut = streamMarkdownPrefix(m_streamText);
+            if (cut > 0) {
+                renderMarkdownToTerminal(m_streamText.left(cut));
+                if (!m_streamText.left(cut).endsWith('\n')) outln();
+            }
+            out(m_streamText.mid(cut));
+        }
+    }
+    void finishStream() {
+        if (m_streamLive) { out(QStringLiteral("\x1b[u\x1b[J")); m_streamLive = false; }
+        m_streamText.clear();
+        m_streamReasoning.clear();
+    }
+
     void onEvent(const QJsonObject& ev) {
         const QString type = ev["type"].toString();
 
@@ -1150,7 +1202,23 @@ private:
                 out("\r\033[K");
         }
 
+        if (type == "reasoning_delta" || type == "delta") {
+            if (m_streamEnabled) {
+                if (type == "reasoning_delta") m_streamReasoning += ev["text"].toString();
+                else m_streamText += ev["text"].toString();
+                paintStream();
+            }
+            return;
+        }
+        if (type == "stream_reset") {
+            if (m_streamEnabled) {
+                finishStream();
+                err(ev["message"].toString());
+            }
+            return;
+        }
         if (type == "assistant_tool_calls") {
+            finishStream();
             renderAssistantPreamble(ev["message"].toObject());
             appendAndSave(ev["message"].toObject());
 
@@ -1261,6 +1329,7 @@ private:
                            : QString("Error: ") + text);
 
         } else if (type == "final_response") {
+            finishStream();
             const QString content = ev["content"].toString();
             if (!content.isEmpty())
                 appendAndSave(QJsonObject{{"role","assistant"},{"content",content}});

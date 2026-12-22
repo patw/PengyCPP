@@ -19,7 +19,8 @@ public:
                const QString& model, const QJsonArray& messages,
                const QString& toolConfirmation, const QString& reasoningEffort = QString(),
                bool preserveReasoning = false, int llmTimeout = 300,
-               const QString& timestampsInProviderView = "off");
+               const QString& timestampsInProviderView = "off",
+               bool stream = false);
     ContextRecovery::Options recoveryOptions;
     void cancel();
     void sendConfirmation(bool confirmed, bool yoloTurn);
@@ -71,6 +72,7 @@ private:
     QString    m_baseUrl, m_apiKey, m_model, m_toolConfirmation, m_reasoningEffort;
     QString    m_timestampsInProviderView = "off";
     bool       m_preserveReasoning = false;
+    bool       m_stream = false;
     QJsonArray m_messages;
 
     std::atomic<int>  m_viewers{0};

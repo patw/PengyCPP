@@ -103,6 +103,11 @@
   .markdown-body th,.markdown-body td { border:1px solid var(--bs-border-color); padding:0.25rem 0.5rem; }
   .markdown-body ul,.markdown-body ol { padding-left:1.5rem; margin-bottom:0.5rem; }
   .markdown-body blockquote { border-left: 3px solid var(--bs-border-color); margin: 0.5rem 0; padding-left: 0.75rem; color: var(--bs-secondary-color); }
+  .reasoning-card { background: var(--bs-body-bg); border: 1px solid var(--bs-border-color); border-left: 3px solid var(--bs-info); border-radius: 6px; padding: 0.5rem 0.75rem; max-width: 90%; font-size: 0.82rem; margin-bottom: 4px; }
+  .reasoning-header { cursor: pointer; user-select: none; display: flex; align-items: center; gap: 0.4rem; }
+  .reasoning-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; font-size: 0.78rem; }
+  .reasoning-output { background: var(--pengy-code-bg); border-radius: 4px; padding: 0.5rem 0.6rem; margin-top: 0.4rem; margin-bottom: 0; max-height: 250px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.78rem; color: var(--pengy-code-fg); }
+  .live-tail { white-space: pre-wrap; }
   .usage-line { font-size: 0.75rem; color: var(--bs-secondary-color); margin-top: 0.4rem; }
   /* Chat search results: a title line plus up to three snippet lines. */
   .search-result { display: block; padding: 0.4rem 0.75rem; border-radius: 6px; text-decoration: none; color: var(--bs-body-color); font-size: 0.85rem; }
@@ -389,6 +394,8 @@ let queuedMessages = [];   // {content, files}
 let queueHeld = false;
 let sseCursor = sessionStorage.getItem('pengy_sse_cursor_' + CHAT_ID) || '';
 let thinkingEl = null;
+let liveStream = null;
+let reasoningSeq = 0;
 let confirmModal, questionModal, sudoModal, renameModal, tasksModal;
 let pendingQuestionId = null, pendingQuestions = [];
 let pendingFiles = [];
@@ -776,7 +783,121 @@ function appendUserMsg(content, attachments = []) {
   return d;
 }
 
-function appendAssistantMsg(content, usage) {
+// ── Reasoning card (collapsible like tool cards) ──────────────────
+function reasoningCardHtml(reasoning) {
+  const text = String(reasoning || '').trim();
+  if (!text) return '';
+  const rid = 'reasoning-' + (++reasoningSeq);
+  const firstLine = text.split('\n')[0];
+  const preview = firstLine.length > 120 ? firstLine.slice(0, 120) + '\u2026' : firstLine;
+  return '<div class="reasoning-card mb-1">' +
+    '<div class="reasoning-header" data-bs-toggle="collapse" data-bs-target="#' + rid + '" role="button" aria-expanded="false">' +
+    '<i class="bi bi-lightbulb text-info" style="font-size:.8rem"></i>' +
+    '<span class="fw-semibold">Reasoning</span>' +
+    '<span class="reasoning-preview text-muted">' + esc(preview) + '</span>' +
+    '<i class="bi bi-chevron-down ms-auto" style="font-size:.7rem"></i>' +
+    '</div><div class="collapse" id="' + rid + '"><pre class="reasoning-output">' + esc(text) + '</pre></div></div>';
+}
+
+// ── Live streaming bubble ─────────────────────────────────────────
+// The client owns the markdown renderer (renderMd), so the settled-block
+// split runs here: settled blocks are re-rendered as markdown once the block
+// can no longer change, the growing tail stays plain text.
+function streamMdPrefix(text) {
+  const lines = text.split('\n');
+  let pos = 0, committed = 0, fenceChar = '', fenceLen = 0;
+  for (let li = 0; li < lines.length; li++) {
+    let line = lines[li];
+    const hasNewline = li < lines.length - 1;
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    let indent = 0;
+    while (indent < line.length && line[indent] === ' ') indent++;
+    const stripped = line.slice(indent);
+    const complete = hasNewline;
+    if (fenceChar) {
+      let run = 0;
+      while (run < stripped.length && stripped[run] === fenceChar) run++;
+      if (indent <= 3 && complete && stripped.length > 0 && run >= fenceLen && stripped.slice(run).trim() === '') {
+        committed = pos + line.length + (hasNewline ? 1 : 0);
+        fenceChar = ''; fenceLen = 0;
+      }
+    } else if (indent <= 3 && (stripped.startsWith('```') || stripped.startsWith('~~~'))) {
+      fenceChar = stripped[0];
+      fenceLen = 0;
+      while (fenceLen < stripped.length && stripped[fenceLen] === fenceChar) fenceLen++;
+    } else if (complete && stripped.trim() === '') {
+      committed = pos + line.length + 1;
+    } else if (complete && stripped.startsWith('#')) {
+      let hashes = 0;
+      while (hashes < stripped.length && stripped[hashes] === '#') hashes++;
+      if (hashes >= 1 && hashes <= 6) {
+        const after = hashes < stripped.length ? stripped[hashes] : '';
+        if (after === '' || after === ' ' || after === '\t') committed = pos + line.length + 1;
+      }
+    }
+    pos += line.length + (hasNewline ? 1 : 0);
+  }
+  return committed;
+}
+
+function ensureLiveStream() {
+  if (liveStream) return liveStream;
+  const el = document.createElement('div');
+  el.className = 'msg-assistant';
+  el.innerHTML = '<div class="bubble-assistant">' +
+    '<div class="reasoning-card mb-1 live-reasoning" hidden>' +
+      '<div class="reasoning-header"><i class="bi bi-lightbulb text-info" style="font-size:.8rem"></i>' +
+      '<span class="fw-semibold">Reasoning</span></div>' +
+      '<pre class="reasoning-output"></pre>' +
+    '</div>' +
+    '<div class="markdown-body"><div class="live-committed"></div><div class="live-tail"></div></div>' +
+    '</div>';
+  document.getElementById('messages').appendChild(el);
+  liveStream = {
+    el,
+    text: '',
+    committedText: '',
+    committedHtml: '',
+    committed: el.querySelector('.live-committed'),
+    tail: el.querySelector('.live-tail'),
+    reasoning: el.querySelector('.live-reasoning'),
+    reasoningBody: el.querySelector('.live-reasoning .reasoning-output'),
+  };
+  return liveStream;
+}
+
+function paintLiveStream() {
+  const live = liveStream;
+  if (!live) return;
+  const cut = streamMdPrefix(live.text);
+  const committed = live.text.slice(0, cut);
+  const tail = live.text.slice(cut);
+  if (committed && committed !== live.committedText) {
+    live.committedText = committed;
+    live.committedHtml = fixFileUrls(renderMd(committed));
+  }
+  if (live.committed.innerHTML !== live.committedHtml) live.committed.innerHTML = live.committedHtml;
+  live.tail.textContent = tail;
+  if (live.text.trim()) live.reasoning.hidden = true;
+}
+
+function clearLiveStream() {
+  if (liveStream) { liveStream.el.remove(); liveStream = null; }
+}
+
+function updateLiveScroll() {
+  if (isNearBottom()) scrollBottom(); else updateJumpBtn();
+}
+
+function appendHarnessNotice(text) {
+  const notice = document.createElement('div');
+  notice.className = 'alert alert-info py-2';
+  notice.textContent = text || '';
+  document.getElementById('messages').appendChild(notice);
+  scrollBottom();
+}
+
+function appendAssistantMsg(content, usage, reasoning) {
   const d = document.createElement('div');
   d.className = 'msg-assistant';
   let usageHtml = '';
@@ -787,7 +908,7 @@ function appendAssistantMsg(content, usage) {
       (usage.completion_tokens||0).toLocaleString() + ' out (' +
       tot.toLocaleString() + ' total)</div>';
   }
-  d.innerHTML = '<div class="bubble-assistant"><div class="markdown-body">' +
+  d.innerHTML = '<div class="bubble-assistant">' + reasoningCardHtml(reasoning) + '<div class="markdown-body">' +
     (content ? fixFileUrls(renderMd(content)) : '<em class="text-muted">(empty response)</em>') +
     '</div>' + usageHtml + '</div>';
   document.getElementById('messages').appendChild(d);
@@ -868,7 +989,7 @@ function renderInitMessages(messages) {
       i++;
     } else if (msg.role === 'assistant' && msg.tool_calls && msg.tool_calls.length > 0) {
       // Tool turn — render any text content first
-      if (msg.content) appendAssistantMsg(msg.content).id = 'msg-' + i;
+      if (msg.content) appendAssistantMsg(msg.content, null, msg.reasoning_content || msg.reasoning || '').id = 'msg-' + i;
       const turn = startToolTurn();
       for (const tc of msg.tool_calls) {
         let a = {};
@@ -884,7 +1005,7 @@ function renderInitMessages(messages) {
         i++;
       }
     } else if (msg.role === 'assistant') {
-      appendAssistantMsg(msg.content || '').id = 'msg-' + i;
+      appendAssistantMsg(msg.content || '', null, msg.reasoning_content || msg.reasoning || '').id = 'msg-' + i;
       i++;
     } else { i++; }
   }
@@ -1259,16 +1380,39 @@ function connectSSE() {
 function disconnectSSE() { if (es) { es.close(); es = null; } }
 
 function handleEvent(ev) {
-  if (ev.type === 'assistant_tool_calls') {
+  if (ev.type === 'reasoning_delta') {
     hideThinking();
+    const live = ensureLiveStream();
+    live.reasoning.hidden = false;
+    live.reasoningBody.textContent += ev.text || '';
+    updateLiveScroll();
+
+  } else if (ev.type === 'delta') {
+    hideThinking();
+    const live = ensureLiveStream();
+    live.text += ev.text || '';
+    paintLiveStream();
+    updateLiveScroll();
+
+  } else if (ev.type === 'stream_reset') {
+    clearLiveStream();
+    hideThinking();
+    showThinking();
+    appendHarnessNotice(ev.message || 'Connection dropped mid-reply — retrying once.');
+
+  } else if (ev.type === 'assistant_tool_calls') {
+    hideThinking();
+    clearLiveStream();
     // The assistant often narrates before calling tools. That text is
     // persisted (and shows on reload), so it has to render live too.
     const preamble = ((ev.message || {}).content || '').trim();
-    if (preamble) appendAssistantMsg(preamble);
+    if (preamble) appendAssistantMsg(preamble, null,
+        (ev.message || {}).reasoning_content || (ev.message || {}).reasoning || '');
     currentTurnDiv = startToolTurn();
 
   } else if (ev.type === 'question_request') {
     hideThinking();
+    clearLiveStream();
     if (ev.cumulative_usage) updateCumulativeTokens(ev.cumulative_usage);
     if (!currentTurnDiv) currentTurnDiv = startToolTurn();
     addToolCard(currentTurnDiv, ev.name || 'ask_user_question', ev.args || {}, ev.tool_call_id, false);
@@ -1281,6 +1425,7 @@ function handleEvent(ev) {
 
   } else if (ev.type === 'tool_request') {
     hideThinking();
+    clearLiveStream();
     // Intermediate rounds carry the running turn usage: advance the badge now
     // instead of waiting for final_response.
     if (ev.cumulative_usage) updateCumulativeTokens(ev.cumulative_usage);
@@ -1318,7 +1463,9 @@ function handleEvent(ev) {
 
   } else if (ev.type === 'final_response') {
     hideThinking();
-    appendAssistantMsg(ev.content || '', ev.usage);
+    clearLiveStream();
+    appendAssistantMsg(ev.content || '', ev.usage,
+        (ev.message || {}).reasoning_content || (ev.message || {}).reasoning || '');
     updateCumulativeTokens(ev.cumulative_usage);
     if (ev.chat_title) {
       document.title = 'Pengy — ' + ev.chat_title;
@@ -1339,6 +1486,7 @@ function handleEvent(ev) {
 
   } else if (ev.type === 'error') {
     hideThinking();
+    clearLiveStream();
     if (ev.message === 'No active task') {
       if (es) { es.close(); es = null; }
       if (processing) {

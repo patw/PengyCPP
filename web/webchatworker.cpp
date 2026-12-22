@@ -9,7 +9,7 @@ void WebChatWorker::start(const QString& baseUrl, const QString& apiKey,
                            const QString& model, const QJsonArray& messages,
                            const QString& toolConfirmation, const QString& reasoningEffort,
                            bool preserveReasoning, int llmTimeout,
-                           const QString& timestampsInProviderView) {
+                           const QString& timestampsInProviderView, bool stream) {
     m_baseUrl          = baseUrl;
     m_apiKey           = apiKey;
     m_model            = model;
@@ -18,6 +18,7 @@ void WebChatWorker::start(const QString& baseUrl, const QString& apiKey,
     m_reasoningEffort = reasoningEffort;
     m_preserveReasoning = preserveReasoning;
     m_timestampsInProviderView = timestampsInProviderView;
+    m_stream = stream;
     m_cancelled        = false;
     m_promptIdleMinutes.store(0);
     m_pendingPrompt.store(false);
@@ -158,7 +159,16 @@ void WebChatWorker::start(const QString& baseUrl, const QString& apiKey,
         };
 
         LlmClient client;
-        LlmParams params{m_baseUrl, m_apiKey, m_model, m_messages, m_toolConfirmation, m_reasoningEffort, m_preserveReasoning, llmTimeout};
+        LlmParams params;
+        params.baseUrl = m_baseUrl;
+        params.apiKey = m_apiKey;
+        params.model = m_model;
+        params.messages = m_messages;
+        params.toolConfirmation = m_toolConfirmation;
+        params.reasoningEffort = m_reasoningEffort;
+        params.preserveReasoning = m_preserveReasoning;
+        params.llmTimeout = llmTimeout;
+        params.stream = m_stream;
         params.recovery = recoveryOptions;
         params.timestampsInProviderView = m_timestampsInProviderView;
         client.run(params,

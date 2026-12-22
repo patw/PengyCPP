@@ -522,7 +522,7 @@ void WebServer::routeChatSend(const QString& chatId,
         const QStringList cachedModels = modelCacheForBaseUrl(cfg.baseUrl);
         if (!cachedModels.isEmpty()) sendModel = cachedModels.first();
     }
-    worker->start(cfg.baseUrl, cfg.apiKey, sendModel, sendMsgs, cfg.toolConfirmation, cfg.reasoningEffort, cfg.preserveReasoning, cfg.llmTimeout, cfg.timestampsInProviderView);
+    worker->start(cfg.baseUrl, cfg.apiKey, sendModel, sendMsgs, cfg.toolConfirmation, cfg.reasoningEffort, cfg.preserveReasoning, cfg.llmTimeout, cfg.timestampsInProviderView, cfg.stream);
     sendJson(socket, 200, {{"status","started"}});
 }
 

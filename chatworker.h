@@ -21,7 +21,8 @@ public:
                const QString& model, const QJsonArray& messages,
                const QString& toolConfirmation, const QString& reasoningEffort,
                bool preserveReasoning, int llmTimeout = 300,
-               const QString& timestampsInProviderView = "off");
+               const QString& timestampsInProviderView = "off",
+               bool stream = false);
 
     ContextRecovery::Options recoveryOptions;
     void cancel();
@@ -67,6 +68,7 @@ private:
     QString    m_baseUrl, m_apiKey, m_model, m_toolConfirmation, m_reasoningEffort;
     QString    m_timestampsInProviderView = "off";
     bool       m_preserveReasoning = false;
+    bool       m_stream = false;
     int        m_llmTimeout        = 300;
     QJsonArray m_messages;
 
