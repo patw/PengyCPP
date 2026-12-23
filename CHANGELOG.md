@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.1 — 2026-12-23
 
 - **A Halogen prompt-over-HALOGEN_CTX 400 is recognised as a context limit, so recovery runs instead of surfacing the raw error.** peonist-ai/halogen-flash-server answers a prompt over the context with a 400 whose error has `code: null` and `type: "invalid_request_error"` — only the message says the overflow ("the prompt does not fit: it is N tokens and the context is M, K tokens over. Shorten the prompt, or raise the context (HALOGEN_CTX, and HALOGEN_ROPE_YARN for more than the native 262144)."; its `/v1/messages` route says "prompt is too long: N tokens > M maximum"). Neither wording was in the phrase list, so the 400 was a generic non-retryable error and the reactive block was skipped, surfacing the raw Halogen text. Added `"prompt does not fit"` and `"prompt is too long"`; the sibling `max_tokens ... does not fit` 400 is deliberately NOT matched — the prompt itself fits. Tests: `llmHalogenPromptOverflowIsRecognized` (stub server 200→400→200, recovery emits `context_compacted`) and `llmHalogenMaxTokensDoesNotFitIsNotContextOverflow`.
 
