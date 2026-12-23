@@ -184,6 +184,232 @@ static QByteArray sseFromCompletion(const QByteArray& json) {
     return out;
 }
 
+// ── Scripted SSE server (the streaming tests) ─────────────────────
+//
+// The same script shapes as the Python edition's tests/test_streaming.py and
+// PengyR's tests/streaming.rs: chunked SSE frames with optional per-frame
+// delays, a stream that closes without its terminating chunk (a mid-reply
+// drop), a 400 for a request that asks for stream_options, and a plain JSON
+// response for the batch path.
+
+class StreamStubServer : public QObject {
+public:
+    struct Frame { int delayMs = 0; QByteArray data; };
+    struct Plan {
+        enum Kind { Sse, Json, RejectIfStreamOptions } kind = Sse;
+        QList<Frame> frames;      // Sse: JSON chunk frames
+        bool dropAfter = false;   // Sse: close without the terminating chunk
+        int status = 200;         // Json
+        QByteArray body;          // Json
+    };
+    QList<Plan> script;
+    QList<QJsonObject> requests;
+
+    StreamStubServer() {
+        m_server.listen(QHostAddress::LocalHost, 0);
+        connect(&m_server, &QTcpServer::newConnection, this, [this]() {
+            while (m_server.hasPendingConnections()) {
+                QTcpSocket* sock = m_server.nextPendingConnection();
+                m_bufs[sock] = QByteArray();
+                connect(sock, &QTcpSocket::readyRead, this, [this, sock]() { onData(sock); });
+                connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+    }
+
+    QString baseUrl() const {
+        return "http://127.0.0.1:" + QString::number(m_server.serverPort());
+    }
+
+private:
+    QTcpServer m_server;
+    QHash<QTcpSocket*, QByteArray> m_bufs;
+
+    static void respondJson(QTcpSocket* sock, int status, const QByteArray& body) {
+        QByteArray resp = QString(
+            "HTTP/1.1 %1 %2\r\nContent-Type: application/json\r\n"
+            "Content-Length: %3\r\nConnection: close\r\n\r\n")
+            .arg(status).arg(status == 200 ? "OK" : "Error").arg(body.size())
+            .toUtf8() + body;
+        sock->write(resp);
+        sock->flush();
+        sock->disconnectFromHost();
+    }
+
+    void serveSse(QTcpSocket* sock, const Plan& plan) {
+        sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                    "Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n"
+                    "Connection: close\r\n\r\n");
+        sock->flush();
+        if (plan.frames.isEmpty() && plan.dropAfter) {
+            sock->disconnectFromHost();   // 200 headers, then gone: no chunks
+            return;
+        }
+        auto frames = std::make_shared<QList<Frame>>(plan.frames);
+        auto idx = std::make_shared<int>(0);
+        const bool drop = plan.dropAfter;
+        auto* timer = new QTimer(sock);
+        timer->setSingleShot(true);
+        QObject::connect(timer, &QTimer::timeout, sock, [sock, frames, idx, timer, drop]() {
+            if (*idx >= frames->size()) {
+                if (drop) {
+                    sock->disconnectFromHost();   // no terminating chunk
+                    return;
+                }
+                const QByteArray done = "data: [DONE]\n\n";
+                sock->write(QByteArray::number(done.size(), 16) + "\r\n" + done + "\r\n");
+                sock->write("0\r\n\r\n");
+                sock->flush();
+                sock->disconnectFromHost();
+                return;
+            }
+            const QByteArray data = "data: " + (*frames)[*idx].data + "\n\n";
+            sock->write(QByteArray::number(data.size(), 16) + "\r\n" + data + "\r\n");
+            sock->flush();
+            ++*idx;
+            const int delay = *idx < frames->size() ? frames->at(*idx).delayMs : 0;
+            timer->start(qMax(0, delay));
+        });
+        timer->start(qMax(0, plan.frames.first().delayMs));
+    }
+
+    void onData(QTcpSocket* sock) {
+        QByteArray& buf = m_bufs[sock];
+        buf += sock->readAll();
+        const int headerEnd = buf.indexOf("\r\n\r\n");
+        if (headerEnd < 0) return;
+        int contentLength = 0;
+        for (const QByteArray& line : buf.left(headerEnd).split('\n')) {
+            if (line.toLower().trimmed().startsWith("content-length:"))
+                contentLength = line.mid(line.indexOf(':') + 1).trimmed().toInt();
+        }
+        if (buf.size() < headerEnd + 4 + contentLength) return;
+        const QJsonObject request = QJsonDocument::fromJson(
+            buf.mid(headerEnd + 4, contentLength)).object();
+        m_bufs[sock].clear();
+        requests.append(request);
+
+        Plan plan;
+        for (;;) {
+            if (script.isEmpty()) {
+                respondJson(sock, 200, R"({"error": {"message": "stub exhausted"}})");
+                return;
+            }
+            plan = script.takeFirst();
+            if (plan.kind != Plan::RejectIfStreamOptions) break;
+            if (request.contains("stream_options")) {
+                respondJson(sock, 400,
+                    R"({"error": {"message": "unknown field: stream_options", "type": "invalid_request_error"}})");
+                return;
+            }
+        }
+        if (plan.kind == Plan::Json) {
+            respondJson(sock, plan.status, plan.body);
+            return;
+        }
+        serveSse(sock, plan);
+    }
+};
+
+// SSE frame builders (same shapes as the Python and Rust tests).
+static QByteArray sseFrame(const QJsonObject& delta,
+                           const QJsonValue& finishReason = QJsonValue()) {
+    QJsonObject chunk{
+        {"id", "chatcmpl-1"}, {"object", "chat.completion.chunk"},
+        {"created", 1700000000}, {"model", "fake-model"},
+        {"choices", QJsonArray{QJsonObject{
+            {"index", 0}, {"delta", delta}, {"finish_reason", finishReason}}}}};
+    return QJsonDocument(chunk).toJson(QJsonDocument::Compact);
+}
+
+static QByteArray sseUsageFrame(int prompt = 5, int completion = 20) {
+    QJsonObject chunk{
+        {"id", "chatcmpl-1"}, {"object", "chat.completion.chunk"},
+        {"created", 1700000000}, {"model", "fake-model"}, {"choices", QJsonArray()},
+        {"usage", QJsonObject{{"prompt_tokens", prompt}, {"completion_tokens", completion},
+                              {"total_tokens", prompt + completion}}}};
+    return QJsonDocument(chunk).toJson(QJsonDocument::Compact);
+}
+
+static QList<StreamStubServer::Frame> sseTextFrames(
+        const QString& text, int piece = 6,
+        const QJsonValue& finishReason = QJsonValue(QStringLiteral("stop")),
+        const QString& reasoning = QString()) {
+    QList<StreamStubServer::Frame> out;
+    if (!reasoning.isEmpty())
+        out.append({0, sseFrame(QJsonObject{{"role", "assistant"}, {"reasoning_content", reasoning}})});
+    bool first = true;
+    for (int i = 0; i < text.size(); i += piece) {
+        QJsonObject delta{{"content", text.mid(i, piece)}};
+        if (first) { delta["role"] = "assistant"; first = false; }
+        out.append({0, sseFrame(delta)});
+    }
+    out.append({0, sseFrame(QJsonObject(), finishReason)});
+    out.append({0, sseUsageFrame()});
+    return out;
+}
+
+// Text frames without the finish + usage tail: the partial stream a mid-reply
+// drop throws away.
+static QList<StreamStubServer::Frame> ssePartialFrames(const QString& text, int piece = 6) {
+    auto frames = sseTextFrames(text, piece, QJsonValue());
+    frames.removeLast();
+    frames.removeLast();
+    return frames;
+}
+
+static QList<StreamStubServer::Frame> sseToolCallFrames(
+        const QString& name, const QStringList& fragments,
+        const QString& preamble = QString()) {
+    QList<StreamStubServer::Frame> out;
+    if (!preamble.isEmpty()) out = ssePartialFrames(preamble, 6);
+    out.append({0, sseFrame(QJsonObject{{"tool_calls", QJsonArray{QJsonObject{
+        {"index", 0}, {"id", "call_1"}, {"type", "function"},
+        {"function", QJsonObject{{"name", name}, {"arguments", ""}}}}}}})});
+    for (const QString& f : fragments)
+        out.append({0, sseFrame(QJsonObject{{"tool_calls", QJsonArray{QJsonObject{
+            {"index", 0}, {"function", QJsonObject{{"arguments", f}}}}}}})});
+    out.append({0, sseFrame(QJsonObject(), QJsonValue(QStringLiteral("tool_calls")))});
+    out.append({0, sseUsageFrame()});
+    return out;
+}
+
+static QList<QJsonObject> runStreamTurn(const QString& baseUrl, bool stream,
+                                        int llmTimeout = 30,
+                                        bool preserveReasoning = false,
+                                        const QString& confirmation = QStringLiteral("none")) {
+    LlmParams p;
+    p.baseUrl = baseUrl;
+    p.model = "fake-model";
+    p.messages = QJsonArray{userMsg("hi")};
+    p.toolConfirmation = confirmation;
+    p.stream = stream;
+    p.llmTimeout = llmTimeout;
+    p.preserveReasoning = preserveReasoning;
+    QList<QJsonObject> events;
+    LlmClient().run(p,
+        [&](const QJsonObject& ev) { events.append(ev); },
+        []() { return std::make_pair(true, false); },
+        []() { return false; },
+        [](const QJsonArray&) { return QStringList(); });
+    return events;
+}
+
+static QString joinedDelta(const QList<QJsonObject>& events,
+                           const QString& type = QStringLiteral("delta")) {
+    QString out;
+    for (const QJsonObject& ev : events)
+        if (ev["type"].toString() == type) out += ev["text"].toString();
+    return out;
+}
+
+static int countType(const QList<QJsonObject>& events, const QString& type) {
+    int n = 0;
+    for (const QJsonObject& ev : events)
+        if (ev["type"].toString() == type) ++n;
+    return n;
+}
+
 class StubLlmServer : public QObject {
 public:
     QList<QByteArray>  responses;   // JSON bodies served in order
@@ -6993,6 +7219,281 @@ private slots:
         QVERIFY2(msg.contains("reasoning"), qPrintable(msg));
         QVERIFY2(msg.contains("output allowance"), qPrintable(msg));
         QVERIFY2(msg.contains("1500"), qPrintable(msg));
+    }
+
+    // ── Streaming transport (same contract as Python and Rust) ──────
+
+    void llmStreamTextEndToEnd() {
+        StreamStubServer stub;
+        StreamStubServer::Plan plan;
+        plan.frames = sseTextFrames(QStringLiteral("Hello streaming world, nice to meet you."));
+        stub.script << plan;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        const QString text = QStringLiteral("Hello streaming world, nice to meet you.");
+        QCOMPARE(joinedDelta(events), text);
+        QCOMPARE(events.last()["type"].toString(), QString("final_response"));
+        QCOMPARE(events.last()["content"].toString(), text);
+        QCOMPARE(events.last()["usage"].toObject()["prompt_tokens"].toInt(), 5);
+        QCOMPARE(events.last()["usage"].toObject()["total_tokens"].toInt(), 25);
+        QCOMPARE(stub.requests.size(), 1);
+        QCOMPARE(stub.requests[0]["stream"].toBool(), true);
+        QCOMPARE(stub.requests[0]["stream_options"].toObject()["include_usage"].toBool(), true);
+    }
+
+    void llmStreamDeltasAreCoalesced() {
+        StreamStubServer stub;
+        StreamStubServer::Plan plan;
+        const QString text = QStringLiteral("abcdef").repeated(60);
+        plan.frames = sseTextFrames(text);
+        stub.script << plan;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QStringList pieces;
+        for (const QJsonObject& ev : events)
+            if (ev["type"].toString() == "delta") pieces << ev["text"].toString();
+        QCOMPARE(pieces.join(QString()), text);
+        QVERIFY2(pieces.size() < 60, qPrintable(QString("expected coalescing, got %1 deltas").arg(pieces.size())));
+        for (int i = 0; i + 1 < pieces.size(); ++i)
+            QVERIFY2(pieces[i].size() <= 64 + 6,
+                     qPrintable(QString("coalesced delta too large: %1").arg(pieces[i].size())));
+    }
+
+    void llmStreamToolCallFragmentsAssemble() {
+        StreamStubServer stub;
+        StreamStubServer::Plan callPlan;
+        callPlan.frames = sseToolCallFrames(
+            QStringLiteral("read_file"),
+            QStringList{QStringLiteral("{\"path\": \"mi"), QStringLiteral("ssing.txt\"}")},
+            QStringLiteral("Checking the file. "));
+        StreamStubServer::Plan donePlan;
+        donePlan.frames = sseTextFrames(QStringLiteral("Done."));
+        stub.script << callPlan << donePlan;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true, 30, false,
+                                                        QStringLiteral("all"));
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QCOMPARE(events.last()["content"].toString(), QString("Done."));
+        QJsonObject callMsg;
+        QJsonObject toolRequest;
+        for (const QJsonObject& ev : events) {
+            if (ev["type"].toString() == "assistant_tool_calls") callMsg = ev["message"].toObject();
+            if (ev["type"].toString() == "tool_request") toolRequest = ev;
+        }
+        const QJsonArray tcs = callMsg["tool_calls"].toArray();
+        QCOMPARE(tcs.size(), 1);
+        const QJsonObject tc = tcs.first().toObject();
+        QCOMPARE(tc["id"].toString(), QString("call_1"));
+        QCOMPARE(tc["function"].toObject()["name"].toString(), QString("read_file"));
+        const QJsonObject args = QJsonDocument::fromJson(
+            tc["function"].toObject()["arguments"].toString().toUtf8()).object();
+        QCOMPARE(args["path"].toString(), QString("missing.txt"));
+        QCOMPARE(toolRequest["args"].toObject()["path"].toString(), QString("missing.txt"));
+        QVERIFY(joinedDelta(events).startsWith("Checking the file. "));
+        QCOMPARE(stub.requests.size(), 2);
+    }
+
+    void llmMidStreamDropResetsAndRetriesOnce() {
+        StreamStubServer stub;
+        const QString partial = QStringLiteral("This first attempt will be thrown away. ").repeated(3);
+        StreamStubServer::Plan drop;
+        drop.frames = ssePartialFrames(partial);
+        drop.dropAfter = true;
+        StreamStubServer::Plan retry;
+        retry.frames = sseTextFrames(QStringLiteral("The retry answer."));
+        stub.script << drop << retry;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QCOMPARE(countType(events, "stream_reset"), 1);
+        int resetAt = -1;
+        for (int i = 0; i < events.size(); ++i)
+            if (events[i]["type"].toString() == "stream_reset") { resetAt = i; break; }
+        QString shown;
+        for (int i = 0; i < resetAt; ++i)
+            if (events[i]["type"].toString() == "delta") shown += events[i]["text"].toString();
+        QVERIFY2(partial.startsWith(shown), qPrintable(shown));
+        QVERIFY2(shown.size() >= 64, qPrintable(QString::number(shown.size())));
+        QCOMPARE(events.last()["content"].toString(), QString("The retry answer."));
+        QString after;
+        for (int i = resetAt; i < events.size(); ++i)
+            if (events[i]["type"].toString() == "delta") after += events[i]["text"].toString();
+        QCOMPARE(after, QString("The retry answer."));
+        QCOMPARE(stub.requests.size(), 2);
+    }
+
+    void llmSecondMidStreamDropReportsInterrupted() {
+        StreamStubServer stub;
+        const QString partial = QStringLiteral("partial answer that will vanish. ").repeated(3);
+        for (int i = 0; i < 2; ++i) {
+            StreamStubServer::Plan drop;
+            drop.frames = ssePartialFrames(partial);
+            drop.dropAfter = true;
+            stub.script << drop;
+        }
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true);
+        QCOMPARE(events.last()["type"].toString(), QString("error"));
+        QCOMPARE(events.last()["kind"].toString(), QString("stream_interrupted"));
+        QCOMPARE(countType(events, "final_response"), 0);
+        QCOMPARE(countType(events, "stream_reset"), 1);
+        QVERIFY(joinedDelta(events).contains("partial answer"));
+    }
+
+    void llmPreDeltaStreamDropIsAnInvisibleRetry() {
+        StreamStubServer stub;
+        StreamStubServer::Plan drop;
+        drop.dropAfter = true;   // 200 headers, then gone: no chunks
+        StreamStubServer::Plan retry;
+        retry.frames = sseTextFrames(QStringLiteral("Recovered after an invisible retry."));
+        stub.script << drop << retry;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QCOMPARE(countType(events, "stream_reset"), 0);
+        QCOMPARE(events.last()["type"].toString(), QString("final_response"));
+        QCOMPARE(events.last()["content"].toString(),
+                 QString("Recovered after an invisible retry."));
+        QVERIFY2(countType(events, "retrying") >= 1, qPrintable(QString::number(countType(events, "retrying"))));
+        QCOMPARE(stub.requests.size(), 2);
+    }
+
+    void llmStreamOptionsRejectedIsRetriedWithout() {
+        StreamStubServer stub;
+        StreamStubServer::Plan reject;
+        reject.kind = StreamStubServer::Plan::RejectIfStreamOptions;
+        StreamStubServer::Plan plan;
+        plan.frames = sseTextFrames(QStringLiteral("Still streams."));
+        stub.script << reject << plan;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QCOMPARE(events.last()["content"].toString(), QString("Still streams."));
+        QCOMPARE(stub.requests.size(), 2);
+        QCOMPARE(stub.requests[0]["stream_options"].toObject()["include_usage"].toBool(), true);
+        QVERIFY(!stub.requests[1].contains("stream_options"));
+        QCOMPARE(stub.requests[1]["stream"].toBool(), true);
+    }
+
+    void llmReasoningStreamsAsReasoningDelta() {
+        StreamStubServer stub;
+        StreamStubServer::Plan plan;
+        plan.frames = sseTextFrames(QStringLiteral("Answer."), 6,
+                                    QJsonValue(QStringLiteral("stop")),
+                                    QStringLiteral("thinking out loud "));
+        stub.script << plan;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true, 30, true);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QCOMPARE(joinedDelta(events), QString("Answer."));
+        QCOMPARE(joinedDelta(events, "reasoning_delta"), QString("thinking out loud "));
+        QCOMPARE(events.last()["message"].toObject()["reasoning_content"].toString(),
+                 QString("thinking out loud "));
+    }
+
+    void llmBatchModeUnchanged() {
+        StreamStubServer stub;
+        StreamStubServer::Plan plan;
+        plan.kind = StreamStubServer::Plan::Json;
+        QJsonObject message{{"role", "assistant"}, {"content", "Batch answer."}};
+        QJsonObject choice{{"index", 0}, {"finish_reason", "stop"}, {"message", message}};
+        QJsonObject usage{{"prompt_tokens", 5}, {"completion_tokens", 20}, {"total_tokens", 25}};
+        QJsonObject body{
+            {"id", "chatcmpl-1"}, {"object", "chat.completion"}, {"created", 1700000000},
+            {"model", "fake-model"}, {"choices", QJsonArray{choice}}, {"usage", usage}};
+        plan.body = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        stub.script << plan;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), false);
+        QCOMPARE(events.last()["content"].toString(), QString("Batch answer."));
+        QCOMPARE(countType(events, "delta"), 0);
+        QCOMPARE(countType(events, "stream_reset"), 0);
+        QVERIFY(!stub.requests[0].value("stream").toBool());
+        QVERIFY(!stub.requests[0].contains("stream_options"));
+    }
+
+    void llmCancelMidStreamEndsTheTurn() {
+        StreamStubServer stub;
+        StreamStubServer::Plan plan;
+        // Frames arrive slowly enough that Stop is seen after the first delta:
+        // the turn must end quietly -- no stream_reset, no stream_interrupted.
+        const auto slow = sseTextFrames(QStringLiteral("A long answer ").repeated(20));
+        for (const auto& f : slow) plan.frames.append({40, f.data});
+        stub.script << plan;
+
+        LlmParams p;
+        p.baseUrl = stub.baseUrl();
+        p.model = "fake-model";
+        p.messages = QJsonArray{userMsg("hi")};
+        p.toolConfirmation = "none";
+        p.stream = true;
+
+        bool cancel = false;
+        QList<QJsonObject> events;
+        LlmClient().run(p,
+            [&](const QJsonObject& ev) {
+                if (ev["type"].toString() == "delta") cancel = true;
+                events.append(ev);
+            },
+            []() { return std::make_pair(true, false); },
+            [&]() { return cancel; },
+            [](const QJsonArray&) { return QStringList(); });
+
+        QVERIFY(countType(events, "delta") >= 1);
+        QCOMPARE(countType(events, "stream_reset"), 0);
+        for (const QJsonObject& ev : events)
+            QVERIFY(ev["kind"].toString() != "stream_interrupted");
+    }
+
+    void llmStreamTimeoutIsAGapNotATotal() {
+        // Total stream time (~2 s) exceeds llmTimeout (1 s) while every gap is
+        // well under it: llmTimeout bounds the silence between chunks, never
+        // the total (Pengy spec, "Request shape").
+        StreamStubServer stub;
+        StreamStubServer::Plan plan;
+        const QStringList parts = {"slow ", "steady ", "stream ", "still ", "here."};
+        for (const QString& part : parts)
+            plan.frames.append({400, sseFrame(QJsonObject{{"content", part}})});
+        plan.frames.append({0, sseFrame(QJsonObject(), QJsonValue(QStringLiteral("stop")))});
+        plan.frames.append({0, sseUsageFrame()});
+        stub.script << plan;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true, 1);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QCOMPARE(countType(events, "stream_reset"), 0);
+        QCOMPARE(countType(events, "retrying"), 0);
+        QCOMPARE(events.last()["content"].toString(),
+                 QString("slow steady stream still here."));
+        QCOMPARE(stub.requests.size(), 1);
+    }
+
+    void llmStreamGapLongerThanTimeoutIsTheDropPath() {
+        // After a delta has been shown, a silence longer than llmTimeout is the
+        // mid-reply drop path: stream_reset, one retry, then the retry's answer.
+        StreamStubServer stub;
+        StreamStubServer::Plan first;
+        first.frames = ssePartialFrames(QStringLiteral(
+            "partial text that reaches the flush threshold, which needs more than sixty-four characters. "));
+        first.frames.append({1500, sseFrame(QJsonObject{{"content", "too late"}})});
+        StreamStubServer::Plan retry;
+        retry.frames = sseTextFrames(QStringLiteral("Retry after the gap."));
+        stub.script << first << retry;
+
+        const QList<QJsonObject> events = runStreamTurn(stub.baseUrl(), true, 1);
+        for (const QJsonObject& ev : events)
+            QVERIFY2(ev["type"].toString() != "error", qPrintable(QJsonDocument(ev).toJson()));
+        QCOMPARE(countType(events, "stream_reset"), 1);
+        QCOMPARE(events.last()["content"].toString(), QString("Retry after the gap."));
+        QCOMPARE(stub.requests.size(), 2);
     }
 
     // Negative controls: content:"" with tool calls is a normal round, and a

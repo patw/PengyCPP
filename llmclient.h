@@ -53,11 +53,18 @@ struct LlmResponse {
     // once this endpoint has answered in this session: mid-task that means a
     // dropped route, first contact means the endpoint is not there.
     bool        transportFailure = false;
-    // Streaming: the stream broke mid-reply (after the 2xx status). The caller
-    // sends a `stream_reset` notice when `streamEmitted` (deltas were shown),
-    // retries once, then reports the stream_interrupted error.
+    // A streaming request reached a 2xx status (headers arrived) -- even if the
+    // body then broke.  The endpoint has answered, so a later transport failure
+    // is a dropped route worth the unreachable budget (the Python edition sets
+    // _endpoint_answered in _stream_request; Rust calls
+    // mark_endpoint_answered on status.is_success()).
+    bool        streamStarted = false;
+    // Streaming: the stream broke mid-reply after a delta was shown (`streamEmitted`
+    // is gone -- a streamInterrupted result always means deltas were shown, and
+    // a pre-delta break is an ordinary transportFailure with httpStatus 0). The
+    // caller sends one `stream_reset` notice, retries once, then reports the
+    // stream_interrupted error.
     bool        streamInterrupted = false;
-    bool        streamEmitted = false;
 };
 
 // ── Failed turns ─────────────────────────────────────────────────────

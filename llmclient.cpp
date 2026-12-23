@@ -44,10 +44,10 @@ static const QList<int> RETRYABLE_STATUSES = {429, 529};
 // ── Provider / transport timeouts ────────────────────────────────
 // A timeout usually means "the endpoint was busy", not "the request was wrong",
 // so it gets a retry budget of its own.  The budget is deliberately smaller than
-// MAX_RETRIES: this request is non-streaming, so llmTimeout is total wall clock
-// per attempt, and five retries at the 300 s default would hang a turn for
-// ~25 minutes before the user saw the timeout message.  Cancel is polled during
-// every backoff sleep.
+// MAX_RETRIES: in batch mode llmTimeout is total wall clock per attempt (under
+// streaming it bounds the silence between chunks), so five retries at the 300 s
+// default would hang a turn for ~25 minutes before the user saw the timeout
+// message.  Cancel is polled during every backoff sleep.
 static const int MAX_TIMEOUT_RETRIES = 3;
 // 408 Request Timeout, and 504 Gateway Timeout -- a proxy answering for an
 // upstream that ran out of time, which is the same failure seen from the client.
@@ -799,11 +799,14 @@ static LlmResponse syncPostStream(const QUrl& url, const QByteArray& body,
     QNetworkReply* reply = mgr.post(req, body);
     QEventLoop loop;
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    bool deadlineExpired = false;
-    QTimer deadline;
-    deadline.setSingleShot(true);
-    QObject::connect(&deadline, &QTimer::timeout, reply, [&] { deadlineExpired = true; reply->abort(); });
-    deadline.start(qMax(1, timeoutMs));
+    // Timeout semantics are per transport (Pengy spec, "Request shape"):
+    // llmTimeout is total wall clock per attempt for a batch request, and the
+    // longest silence between chunks for a streamed one.  syncPost() keeps its
+    // one-shot total deadline; a stream must NOT have one, or a long reply that
+    // keeps arriving is cut off at the limit however healthy it is.  Qt's
+    // setTransferTimeout above is the inactivity timeout -- exactly the
+    // stream's rule (same as Python's httpx read timeout and PengyR's
+    // reqwest read_timeout).
     QTimer cancelPoll;
     QObject::connect(&cancelPoll, &QTimer::timeout, reply, [&] { if (isCancelled()) reply->abort(); });
     cancelPoll.start(100);
@@ -925,17 +928,34 @@ static LlmResponse syncPostStream(const QUrl& url, const QByteArray& body,
     const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     resp.httpStatus = code;
     const auto qtError = reply->error();
-    resp.transportTimeout = (deadlineExpired || qtError == QNetworkReply::TimeoutError
+    resp.transportTimeout = (qtError == QNetworkReply::TimeoutError
                              || qtError == QNetworkReply::ProxyTimeoutError);
     resp.transportFailure = (qtError != QNetworkReply::NoError);
     resp.requestSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 
     if (code >= 200 && code < 300) {
+        resp.streamStarted = true;
         if (resp.transportFailure) {
-            // The stream broke after the 2xx began: the partial is discarded by
-            // the caller (stream_reset) and one fresh retry is allowed.
-            resp.streamInterrupted = true;
-            resp.streamEmitted = emitted;
+            if (emitted) {
+                // The stream broke after a delta was shown: the partial is
+                // discarded by the caller (stream_reset) and one fresh retry is
+                // allowed.
+                resp.streamInterrupted = true;
+                reply->deleteLater();
+                return resp;
+            }
+            // Nothing was shown, so this is an ordinary transport failure:
+            // the same retry ladder a failed batch request gets (the Python
+            // edition re-raises it to its retry loop for the same reason).
+            // No HTTP status reached the client body-wise, so drop the 2xx
+            // attribute to route it down that path, and give the error a
+            // message body the way syncPost() does.
+            resp.httpStatus = 0;
+            QString detail = QString::fromUtf8(reply->readAll()).trimmed();
+            if (detail.isEmpty()) detail = reply->errorString();
+            resp.body = QJsonDocument(QJsonObject{
+                {"error", QJsonObject{{"message", detail}}}
+            }).toJson();
             reply->deleteLater();
             return resp;
         }
@@ -1185,13 +1205,18 @@ void LlmClient::run(const LlmParams& params,
                                     params.apiKey, params.llmTimeout * 1000, isCancelled);
             if (isCancelled()) return;
 
+            if (params.stream && lastResp.streamStarted)
+                markEndpointAnswered(params.baseUrl);
+
             if (lastResp.streamInterrupted) {
-                // A mid-reply drop: the partial answer is discarded (the
-                // frontends clear their live bubble) before the one retry.
-                if (lastResp.streamEmitted)
-                    onEvent(QJsonObject{{"type", "stream_reset"}, {"message", STREAM_RESET_MESSAGE}});
+                // A mid-reply drop after deltas were shown: the partial answer
+                // is discarded (the frontends clear their live bubble) before
+                // the one retry.  The second drop has no reset of its own --
+                // one stream_reset per turn, as in the Python and Rust
+                // editions -- only the error.
                 if (!midStreamRetryUsed) {
                     midStreamRetryUsed = true;
+                    onEvent(QJsonObject{{"type", "stream_reset"}, {"message", STREAM_RESET_MESSAGE}});
                     continue;
                 }
                 onEvent(QJsonObject{

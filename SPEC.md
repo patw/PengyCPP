@@ -677,7 +677,7 @@ Shared with Python Pengy and PengyR at `~/.config/pengy/`.
 | `theme_mode` | string | `"system"` | Theme for the desktop app and the web UI: `"system"`, `"light"`, or `"dark"` |
 | `theme_accent` | string | `"default"` | Desktop accent color (`default`/`blue`/`teal`/`green`/`orange`/`red`/`pink`/`purple`) |
 | `user_agent` | string | `PengyAgent/1.0` | User-Agent header for HTTP requests |
-| `llm_timeout` | int | `300` | HTTP timeout in seconds for each LLM API request |
+| `llm_timeout` | int | `300` | HTTP timeout in seconds for each LLM API request: total wall clock per attempt for a batch request, the longest silence between chunks for a streamed one (Qt `setTransferTimeout` inactivity) |
 | `tool_timeout` | int | `300` | Timeout in seconds for tool execution (-1 = no timeout) |
 | `tool_output_max_chars` | int | `250000` | Tool output longer than this is snipped head+tail. 0 = no limit |
 | `download_max_mb` | int | `100` | Default maximum download size for `download_file` in MB. Per-call `max_size_mb` overrides it; `0` = no limit |
@@ -829,8 +829,12 @@ default `true`) sends `stream: true` + `stream_options: {include_usage: true}` (
 ordinary completion JSON — content, reasoning fields, tool-call fragments keyed by index,
 finish_reason, usage — so every downstream check, the tool loop, retries and persistence run the
 batch code path unchanged. Deltas are view events only (`delta` / `reasoning_delta` /
-`stream_reset`, coalesced 64 chars / 0.05 s; a post-delta drop retries once then reports the
-`stream_interrupted` error with nothing partial saved). `streammarkdown.cpp` holds the shared
+`stream_reset`, coalesced 64 chars / 0.05 s; a post-delta drop emits one `stream_reset` and
+retries once, then a second drop reports the `stream_interrupted` error with nothing partial
+saved; a pre-delta drop is an ordinary transport failure on the timeout/unreachable ladder, no
+reset). `llm_timeout` follows the Python spec's rule per transport: total wall clock per
+attempt for batch, the longest silence between chunks when streaming (`setTransferTimeout` — a
+stream has no one-shot total deadline). `streammarkdown.cpp` holds the shared
 settled-block rule (`streamMarkdownPrefix`). Same contract as the Python and Rust editions.
 `stream: false` restores batch requests exactly.
 
