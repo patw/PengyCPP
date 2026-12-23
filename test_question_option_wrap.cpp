@@ -108,9 +108,10 @@ int main(int argc, char** argv) {
     // which is exactly what one long path does.
     {
         QDialog* dlg = buildDialog({kPathOption});
-        check(dlg->minimumSizeHint().width() < 400,
+        const int wrappedMinWidth = dlg->minimumSizeHint().width();
+        check(wrappedMinWidth < 400,
               QString("minimum width is %1 -- the path is driving it")
-                  .arg(dlg->minimumSizeHint().width()));
+                  .arg(wrappedMinWidth));
         delete dlg;
 
         QDialog plainDlg;
@@ -119,8 +120,10 @@ int main(int argc, char** argv) {
         gl->addWidget(new QRadioButton(kPathOption));
         auto* outer = new QVBoxLayout(&plainDlg);
         outer->addWidget(group);
-        check(plainDlg.minimumSizeHint().width() > dlg->minimumSizeHint().width(),
-              "control: the plain radio button really does drive the minimum wider");
+        check(plainDlg.minimumSizeHint().width() > wrappedMinWidth,
+              QString("control: the plain radio button really does drive the minimum wider") +
+                  QString(" (plain %1 vs wrapping %2)")
+                      .arg(plainDlg.minimumSizeHint().width()).arg(wrappedMinWidth));
     }
 
     // ── Clicking the visible text selects the option ───────────────
