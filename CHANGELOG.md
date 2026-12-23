@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.2 — 2026-12-23
 
 - **Streaming parity with the Python edition: `llm_timeout` is the longest silence between chunks in a streamed turn, not a total deadline.** `syncPostStream` kept a one-shot total `deadline` QTimer (the batch `syncPost` behaviour), so a long reply that kept arriving was aborted at `llm_timeout`, reset, retried and then reported `stream_interrupted` — while the Python edition (httpx read timeout) kept streaming. The stream's total deadline is gone; Qt's `setTransferTimeout` (inactivity) is the whole timeout rule for a stream, matching Python and PengyR (`reqwest` `read_timeout`). Batch (`syncPost`) keeps its total deadline unchanged.
 
