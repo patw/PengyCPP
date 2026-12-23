@@ -6473,6 +6473,59 @@ private slots:
         QCOMPARE(stub.requests[2]["messages"].toArray()[2].toObject()["tool_call_id"].toString(), QString("tc1"));
     }
 
+    void llmHalogenPromptOverflowIsRecognized() {
+        // peonist-ai/halogen-flash-server: the 400 over HALOGEN_CTX has type
+        // invalid_request_error and code null, so only the message says the
+        // prompt is over the context (halogen-flash-server issue #178).
+        StubLlmServer stub;
+        stub.statuses << 200 << 400 << 200;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString file = dir.path() + "/note.txt";
+        const QString text = QString("source-data-").repeated(1000);
+        { QFile f(file); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(text.toUtf8()); }
+        stub.responses << llmCompletion("", QJsonArray{llmToolCall("tc1", "read_file", {{"path", file}})})
+                       << R"({"error":{"message":"the prompt does not fit: it is 578334 tokens and the context is 262144, 316190 tokens over. Shorten the prompt, or raise the context (HALOGEN_CTX, and HALOGEN_ROPE_YARN for more than the native 262144).","type":"invalid_request_error","param":null,"code":null}})"
+                       << llmCompletion("OK");
+        LlmParams p;
+        p.baseUrl = stub.baseUrl();
+        p.model = "stub-model";
+        p.messages = QJsonArray{userMsg("read it")};
+        p.toolConfirmation = "all";
+        QList<QJsonObject> events;
+        LlmClient().run(p,
+            [&](const QJsonObject& ev) { events.append(ev); },
+            []() { return std::make_pair(true, false); },
+            []() { return false; },
+            [](const QJsonArray&) { return QStringList(); });
+        QStringList types;
+        for (const QJsonObject& ev : events) types << ev["type"].toString();
+        QCOMPARE(types, (QStringList{"assistant_tool_calls", "tool_request", "tool_result",
+                                     "context_compacted", "final_response"}));
+    }
+
+    void llmHalogenMaxTokensDoesNotFitIsNotContextOverflow() {
+        // A max_tokens budget that does not fit a prompt that DOES fit is not a
+        // context overflow: compacting the history would lose context for nothing.
+        StubLlmServer stub;
+        stub.statuses << 400;
+        stub.responses << R"({"error":{"message":"max_tokens 63014 does not fit: prompt is 199896 tokens and the context is 262144, leaving room for 62248.","type":"invalid_request_error","param":null,"code":null}})";
+        LlmParams p;
+        p.baseUrl = stub.baseUrl();
+        p.model = "stub-model";
+        p.messages = QJsonArray{userMsg("hello")};
+        QList<QJsonObject> events;
+        LlmClient().run(p,
+            [&](const QJsonObject& ev) { events.append(ev); },
+            []() { return std::make_pair(true, false); },
+            []() { return false; },
+            [](const QJsonArray&) { return QStringList(); });
+        QCOMPARE(stub.requests.size(), 1);
+        QCOMPARE(events.size(), 1);
+        QCOMPARE(events[0]["type"].toString(), QString("error"));
+        QVERIFY(!events[0]["message"].toString().contains("Model context limit reached"));
+    }
+
     void llmContextOverflowCompactsOnlyProviderCopy() {
         StubLlmServer stub;
         stub.statuses << 400 << 200;
