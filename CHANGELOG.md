@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.3 — 2026-12-24
 
 - **A reasoning-only assistant message keeps its reasoning card — live and on reload.** A tool-call round writes no narration, so the persisted assistant message is `content: ""` + `reasoning_content` + `tool_calls`. `ChatView::renderMessage` returned an empty string for it and `MainWindow` only appended an assistant card when the content was non-empty (the live `assistant_tool_calls` path and the reload path), so the thinking card streamed, auto-collapsed when the round completed, and then vanished — the transcript showed tool cards with no thinking between them. The card is now drawn whenever a message has reasoning, and only a message with neither content nor reasoning stays blank.
 
