@@ -571,6 +571,17 @@ void MainWindow::loadIntoNewTab(const QString& chatId) {
 
 // ── Message rendering ─────────────────────────────────────────────
 
+// Does an assistant message carry anything a reader can see? Narration, or
+// just the thinking a tool-call round wrote: the model wrote no text that
+// round, and the collapsed reasoning card is the whole of it (ChatView draws
+// the card for a reasoning-only message; the model's reasoning must not be
+// dropped the moment the live bubble is replaced by the persisted one).
+static bool assistantVisible(const QJsonObject& msg) {
+    if (!msg["content"].toString().trimmed().isEmpty()) return true;
+    return !msg["reasoning_content"].toString().isEmpty()
+        || !msg["reasoning"].toString().isEmpty();
+}
+
 // The ChatView display object for an assistant message, carrying whichever
 // reasoning field the provider used.
 QJsonObject MainWindow::assistantDisplayMessage(const QJsonObject& msg) {
@@ -599,8 +610,9 @@ void MainWindow::renderMessage(ChatView* view, const QJsonObject& msg, int index
     } else if (role == "assistant") {
         // Text first, tool cards after: the model wrote its narration *before*
         // deciding on the tool calls in the same message, and that is the order
-        // the live run renders it in.
-        if (!msg["content"].toString().isEmpty())
+        // the live run renders it in. A reasoning-only round still gets a card
+        // for its reasoning.
+        if (assistantVisible(msg))
             view->appendMessage("assistant", assistantDisplayMessage(msg), false, index);
 
         for (const QJsonValue& tc : msg["tool_calls"].toArray()) {
@@ -1094,9 +1106,10 @@ void MainWindow::onWorkerEvent(const QString& eventJson) {
         session->chatView->streamDiscard(false);
         // The narration the model wrote alongside its tool calls is persisted
         // and shows on reload, so it has to render live too -- before the tool
-        // cards, which is the order it was written in.
+        // cards, which is the order it was written in. A round that wrote no
+        // narration still carries the thinking the live card was showing.
         const QJsonObject assistantMsg = event["message"].toObject();
-        if (!assistantMsg["content"].toString().trimmed().isEmpty())
+        if (assistantVisible(assistantMsg))
             session->chatView->appendMessage("assistant", assistantDisplayMessage(assistantMsg), true,
                                              session->chat["messages"].toArray().size());
         QJsonArray messages = session->chat["messages"].toArray();

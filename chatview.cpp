@@ -4,6 +4,7 @@
 #include "imagepreview.h"
 #include "imagesave.h"
 #include <QMenu>
+#include <QAbstractTextDocumentLayout>
 #include <QTextImageFormat>
 #include "attachments.h"
 #include <QScrollBar>
@@ -531,7 +532,7 @@ void ChatView::noteUserScroll(int value) {
     // — "give me the live feed again" — and stops the moment they move away.
     auto* bar = verticalScrollBar();
     const int position = value < 0 ? bar->value() : value;
-    m_follow = position >= bar->maximum() - kBottomMargin;
+    m_follow = position >= bottomValue() - kBottomMargin;
     if (m_follow) {
         m_hasAnchor = false;
         scheduleSettle();   // close the last few pixels
@@ -583,9 +584,25 @@ void ChatView::scheduleSettle() {
 void ChatView::settle() {
     m_settleQueued = false;
     if (m_dragging) return;  // the user owns the bar right now
+    settleNow();
+}
+
+int ChatView::bottomValue() const {
+    // The end of the laid-out document: documentSize() forces any pending
+    // layout, so this is where the text actually ends. The scrollbar's own
+    // maximum is only a guess until Qt's lazy layout hands its range over
+    // (measured in PengyR: 39600 reported while the document ended at 34920),
+    // and a stream flush that trusted it painted the window past the end and
+    // then painted it again at the real one -- the streaming flash.
+    const int height = int(document()->documentLayout()->documentSize().height());
+    return qMax(0, height - viewport()->height());
+}
+
+void ChatView::settleNow() {
     auto* bar = verticalScrollBar();
     if (m_follow) {
-        if (bar->value() != bar->maximum()) bar->setValue(bar->maximum());
+        const int target = bottomValue();
+        if (bar->value() != target) bar->setValue(target);
     } else if (m_hasAnchor) {
         applyAnchor(m_anchorPosition, m_anchorOffset);
     }
@@ -622,6 +639,12 @@ void ChatView::render(bool force) {
     // document start and park the view there. The reading spot is captured when
     // the user moves the bar and nowhere else.
     setHtml(buildHtml());
+    // setHtml() resets the bar to the top and leaves its range on a guess until
+    // the document has been laid out. Settle here, before the event loop can
+    // paint, so a render never paints the window at the top (or short of the
+    // end) and then corrects itself a tick later. The deferred settle stays as
+    // the backstop for images and reflows that change the height afterwards.
+    settleNow();
     scheduleSettle();
 }
 
@@ -740,7 +763,13 @@ QString ChatView::renderMessage(const QJsonObject& msg, int idx) const {
     } else if (role == "assistant") {
         QString content = msg["content"].toString();
         const bool streaming = msg["streaming"].toBool();
-        if (content.isEmpty() && !streaming) return "";
+        // A tool-call round writes no narration: the model's thinking is the
+        // whole of what it said, and the reasoning card is the only visible
+        // part of that message. Returning early on the empty content made the
+        // live thinking card collapse and then vanish the moment the round was
+        // persisted. Only a message with neither content nor reasoning is blank.
+        const bool hasReasoning = !msg["reasoning_content"].toString().isEmpty();
+        if (content.isEmpty() && !streaming && !hasReasoning) return "";
         QString parts;
         if (msg.contains("reasoning_content")) {
             int override = -1;

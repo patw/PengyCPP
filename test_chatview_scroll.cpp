@@ -20,6 +20,7 @@
 #include <iostream>
 #include "chatview.h"
 #include <QScrollBar>
+#include <QAbstractTextDocumentLayout>
 #include <QThread>
 
 static void requireContains(const QString& haystack, const QString& needle, const char* label) {
@@ -467,6 +468,60 @@ int main(int argc, char** argv) {
         v.appendMessageText("user", "next", true, 6);
         requireEqual(v.testFollow() ? "true" : "false", "true", "sending follows again");
         requireNotContains(v.testCachedHtml(3), "search-hit", "sending clears the marks");
+    }
+
+    // A reasoning-only assistant message (a tool-call round writes no
+    // narration) must still draw its reasoning card. The live thinking card
+    // used to collapse and then vanish the moment the round was persisted,
+    // because the message had no content to render.
+    {
+        ChatView v;
+        QJsonObject asst;
+        asst["content"] = QString("");
+        asst["reasoning_content"] = QString("THOUGHT-ONLY-HEAD\nsecond line of thinking");
+        v.appendMessage("assistant", asst, false);
+        const QString html = v.testBuildHtml();
+        requireContains(html, "Reasoning", "reasoning-only message draws its card");
+        requireContains(html, "THOUGHT-ONLY-HEAD", "reasoning-only message previews the thinking");
+        requireEqual(html, v.testBuildHtmlCold(), "cached == cold (reasoning-only message)");
+
+        // No content and no reasoning is still a blank card, as before.
+        ChatView blank;
+        QJsonObject empty;
+        empty["content"] = QString("");
+        blank.appendMessage("assistant", empty, false);
+        const QString blankHtml = blank.testBuildHtml();
+        requireNotContains(blankHtml.mid(blankHtml.indexOf("<body>")), "role-assistant",
+                           "empty message renders nothing");
+    }
+
+    // A streaming flush must leave the bar on the real end of the document. The
+    // scrollbar's maximum is a guess until Qt's lazy layout finishes: settling
+    // on it painted the window at the wrong place (or short of the end) and
+    // then painted it again a tick later -- the streaming flash.
+    {
+        ChatView v;
+        v.resize(500, 400);
+        v.show();
+        for (int i = 0; i < 60; ++i)
+            v.appendMessageText("assistant", QString("line %1 ").arg(i).repeated(20), false);
+        v.renderNow();
+        for (int i = 0; i < 4; ++i) app.processEvents();
+        auto* sb = v.verticalScrollBar();
+        auto trueEnd = [&v]() {
+            const int h = int(v.document()->documentLayout()->documentSize().height());
+            return qMax(0, h - v.viewport()->height());
+        };
+        requireEqual(QString::number(sb->value()), QString::number(trueEnd()),
+                     "loaded chat starts at the true end");
+        for (int i = 0; i < 8; ++i) {
+            v.streamAppendReasoning(QString("thinking chunk %1 with some words\n").arg(i));
+            requireEqual(QString::number(sb->value()), QString::number(trueEnd()),
+                         "a stream flush lands on the true end before any event loop turn");
+            for (int k = 0; k < 3; ++k) app.processEvents();
+            requireEqual(QString::number(sb->value()), QString::number(trueEnd()),
+                         "a stream flush stays on the true end after the loop turns");
+        }
     }
 
     return 0;

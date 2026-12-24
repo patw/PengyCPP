@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A reasoning-only assistant message keeps its reasoning card — live and on reload.** A tool-call round writes no narration, so the persisted assistant message is `content: ""` + `reasoning_content` + `tool_calls`. `ChatView::renderMessage` returned an empty string for it and `MainWindow` only appended an assistant card when the content was non-empty (the live `assistant_tool_calls` path and the reload path), so the thinking card streamed, auto-collapsed when the round completed, and then vanished — the transcript showed tool cards with no thinking between them. The card is now drawn whenever a message has reasoning, and only a message with neither content nor reasoning stays blank.
+
+- **A streaming flush no longer flashes the output window or stalls above the live text.** `setHtml()` resets the vertical bar to the top and leaves its range on a guess until Qt's lazy layout finishes (measured in PengyR: the bar reported 39600 while the text ended at 34920). `ChatView::settle()` trusted `bar->maximum()`, so each 120 ms flush painted the window at a stale position — the full-window flash — and landed short of the end when the guess was low, so the reply streamed below the visible area. `render()` now forces the layout and puts the bar on the real end (`documentSize().height() - viewport().height()`) before returning, `settle()`/`settleNow()` use the same target, and `noteUserScroll()` compares against it. Tests: `test_chatview_scroll.cpp` (reasoning-only card, `cached == cold`; a stream flush lands on the true end before and after the event loop turns).
+
 ## v1.18.2 — 2026-12-23
 
 - **Streaming parity with the Python edition: `llm_timeout` is the longest silence between chunks in a streamed turn, not a total deadline.** `syncPostStream` kept a one-shot total `deadline` QTimer (the batch `syncPost` behaviour), so a long reply that kept arriving was aborted at `llm_timeout`, reset, retried and then reported `stream_interrupted` — while the Python edition (httpx read timeout) kept streaming. The stream's total deadline is gone; Qt's `setTransferTimeout` (inactivity) is the whole timeout rule for a stream, matching Python and PengyR (`reqwest` `read_timeout`). Batch (`syncPost`) keeps its total deadline unchanged.
