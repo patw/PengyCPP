@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.4 — 2026-12-25
 
 - **A previous turn's settled markdown never leaks into the next turn's streaming bubble.** `ChatView::renderStreaming()` cached the settled-markdown prefix HTML across turns and never cleared it on bubble start, `streamDiscard`, `streamMarkIncomplete` or `clear()`: whenever `committed` was empty — the whole thinking phase, and the first paragraph before a blank line, heading or fence settles — the render still returned the previous turn's cached HTML beneath the live reasoning card. The cache is now cleared on every bubble-lifecycle transition (`streamAppend`/`streamAppendReasoning` on a new bubble, `streamDiscard`, `streamMarkIncomplete`, `clear`), and the cached HTML is emitted only when `committed` is non-empty.
 - **Dragging the scrollbar thumb no longer fights the stream.** `QScrollBar` emits `actionTriggered(SliderMove)` on every mouse move during a thumb drag; `onScrollAction()` did not ignore it and called `endDrag()` on the first pixel of movement, so the 120 ms streaming flushes rebuilt the document and reset the scrollbar mid-drag. `SliderMove` is now ignored in `onScrollAction()`, `applyAnchor()` forces layout and clamps the anchor position (a live reasoning card auto-collapsing shrinks the document, and an unclamped `setPosition()` fails and leaves the cursor at 0), and `noteUserScroll()` compares against `min(maximum, bottomValue())` so follow mode re-attaches at the real end.
