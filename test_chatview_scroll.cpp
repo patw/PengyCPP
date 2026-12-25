@@ -524,5 +524,56 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Regression: a previous turn's settled streaming markdown must never leak
+    // into a later turn's thinking or initial streaming bubble.
+    {
+        ChatView v;
+        v.appendMessageText("user", "first prompt", false);
+        v.streamAppend("PREVIOUS-TURN-PARAGRAPH\n\nstill typing", false);
+        const QString turn1Html = v.testBuildHtml();
+        requireContains(turn1Html, "PREVIOUS-TURN-PARAGRAPH", "turn 1 committed block renders");
+        v.streamDiscard(false);
+        v.appendMessageText("assistant", "FINAL-TURN-1-REPLY", false);
+
+        v.appendMessageText("user", "second prompt", false);
+        v.streamAppendReasoning("thinking about turn 2", false);
+        const QString turn2ThinkingHtml = v.testBuildHtml();
+        requireContains(turn2ThinkingHtml, "thinking about turn 2", "turn 2 thinking renders");
+        requireNotContains(turn2ThinkingHtml, "PREVIOUS-TURN-PARAGRAPH",
+                           "previous turn's committed HTML does not leak into turn 2 thinking");
+
+        v.streamAppend("fresh turn 2 tail", false);
+        const QString turn2TailHtml = v.testBuildHtml();
+        requireContains(turn2TailHtml, "fresh turn 2 tail", "turn 2 tail renders");
+        requireNotContains(turn2TailHtml, "PREVIOUS-TURN-PARAGRAPH",
+                           "previous turn's committed HTML does not leak into turn 2 tail");
+        requireEqual(turn2TailHtml, v.testBuildHtmlCold(), "cached == cold (turn 2 streaming)");
+    }
+
+    // Regression: dragging the scrollbar thumb emits actionTriggered(SliderMove)
+    // on every mouse move; that must NOT end the drag and let streaming renders
+    // rebuild the document under the user's pointer.
+    {
+        ChatView v;
+        v.resize(400, 600);
+        v.show();
+        for (int i = 0; i < 60; ++i)
+            v.appendMessageText("assistant", QString("line %1 ").arg(i).repeated(20), false);
+        v.renderNow();
+        for (int i = 0; i < 4; ++i) app.processEvents();
+
+        auto* sb = v.verticalScrollBar();
+        sb->sliderPressed();
+        sb->triggerAction(QAbstractSlider::SliderMove);
+        sb->sliderMoved(sb->maximum() / 2);
+        v.streamAppend("streaming while dragging");
+        requireEqual(v.testRenderPending() ? "true" : "false", "true",
+                     "SliderMove during thumb drag keeps deferring renders");
+        sb->sliderReleased();
+        for (int i = 0; i < 4; ++i) app.processEvents();
+        requireEqual(v.testRenderPending() ? "true" : "false", "false",
+                     "slider release flushes the deferred streaming render");
+    }
+
     return 0;
 }

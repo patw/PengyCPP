@@ -241,6 +241,8 @@ void ChatView::streamAppend(const QString& text, bool doRender) {
         m_messages.append(msg);
         m_htmlCache.append(QString());
         m_streamReasoningState = 0;
+        m_streamCommittedText.clear();
+        m_streamCommittedHtml.clear();
     } else {
         QJsonObject msg = m_messages.at(idx).toObject();
         msg["content"] = msg["content"].toString() + text;
@@ -261,6 +263,8 @@ void ChatView::streamAppendReasoning(const QString& text, bool doRender) {
         m_messages.append(msg);
         m_htmlCache.append(QString());
         m_streamReasoningState = 0;
+        m_streamCommittedText.clear();
+        m_streamCommittedHtml.clear();
         idx = m_messages.size() - 1;
     }
     QJsonObject msg = m_messages.at(idx).toObject();
@@ -276,6 +280,8 @@ bool ChatView::streamDiscard(bool doRender) {
     m_messages.removeAt(idx);
     if (idx < m_htmlCache.size()) m_htmlCache.removeAt(idx);
     m_streamReasoningState = 0;
+    m_streamCommittedText.clear();
+    m_streamCommittedHtml.clear();
     if (doRender) render();
     return true;
 }
@@ -286,6 +292,8 @@ bool ChatView::streamMarkIncomplete(const QString& note) {
     QJsonObject msg = m_messages.at(idx).toObject();
     msg["incomplete"] = note;
     m_messages[idx] = msg;
+    m_streamCommittedText.clear();
+    m_streamCommittedHtml.clear();
     invalidate(idx);
     return true;
 }
@@ -294,13 +302,17 @@ QString ChatView::renderStreaming(const QString& content) const {
     const int cut = streamMarkdownPrefix(content);
     const QString committed = content.left(cut);
     const QString tail = content.mid(cut);
-    if (!committed.isEmpty() && committed != m_streamCommittedText) {
-        m_streamCommittedText = committed;
-        m_streamCommittedHtml = markdownToHtml(committed);
+    QString committedHtml;
+    if (!committed.isEmpty()) {
+        if (committed != m_streamCommittedText) {
+            m_streamCommittedText = committed;
+            m_streamCommittedHtml = markdownToHtml(committed);
+        }
+        committedHtml = m_streamCommittedHtml;
     }
     QString tailHtml = escapeHtml(tail);
     tailHtml.replace("\n", "<br>");
-    return m_streamCommittedHtml + tailHtml;
+    return committedHtml + tailHtml;
 }
 
 void ChatView::toggleReasoning(int idx) {
@@ -338,6 +350,9 @@ void ChatView::clear() {
     m_htmlCache.clear();
     m_expandedTools.clear();
     m_expandedReasoning.clear();
+    m_streamReasoningState = 0;
+    m_streamCommittedText.clear();
+    m_streamCommittedHtml.clear();
     m_hitMarks.clear();
     m_follow = true;
     m_hasAnchor = false;
@@ -472,6 +487,11 @@ void ChatView::keyPressEvent(QKeyEvent* event) {
 }
 
 void ChatView::onScrollAction(int action) {
+    // Thumb drags emit actionTriggered(SliderMove) on every mouse move; those
+    // are owned by onSliderPressed/Moved/Released. Calling endDrag() here broke
+    // m_dragging on the first pixel of movement and let streaming renders
+    // rebuild the document (and reset the scrollbar) mid-drag.
+    if (action == QAbstractSlider::SliderMove) return;
     // Scrollbar arrows / trough clicks. Fires *before* the new value is applied,
     // so the resulting position is only known on the next tick. An upward
     // action stops following immediately — otherwise a render landing in that
@@ -532,7 +552,8 @@ void ChatView::noteUserScroll(int value) {
     // — "give me the live feed again" — and stops the moment they move away.
     auto* bar = verticalScrollBar();
     const int position = value < 0 ? bar->value() : value;
-    m_follow = position >= bottomValue() - kBottomMargin;
+    const int end = qMin(bar->maximum(), bottomValue());
+    m_follow = position >= end - kBottomMargin;
     if (m_follow) {
         m_hasAnchor = false;
         scheduleSettle();   // close the last few pixels
@@ -561,8 +582,14 @@ bool ChatView::anchorTop(int& position, int& offset) const {
 }
 
 void ChatView::applyAnchor(int position, int offset) {
+    // Force layout so the scrollbar range is up to date before positioning,
+    // and clamp the anchor in case the document shrank (e.g. a live reasoning
+    // card auto-collapsing when answer text starts) so setPosition() never
+    // fails and leaves the cursor at 0.
+    document()->documentLayout()->documentSize();
+    const int maxPos = qMax(0, document()->characterCount() - 1);
     QTextCursor cursor(document());
-    cursor.setPosition(position);
+    cursor.setPosition(qBound(0, position, maxPos));
     const int delta = cursorRect(cursor).y() - offset;
     if (delta) {
         auto* bar = verticalScrollBar();
