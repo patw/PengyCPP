@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.18.5 — 2026-12-27
 
 - **Loose Markdown lists stay one list across blank lines.** A blank line between items made `ChatView::convertMarkdownBlocks()` close the open list (`closeLists()`), so blank-line-separated ordered items rendered as separate `<ol>` lists restarting at 1; the web `renderMd()` ordered/unordered regexes likewise only grouped contiguous lines. Both now keep list items together across blank lines. Tests cover loose ordered/unordered lists and paragraph-closes-list controls.
 - **The Qt `ask_user_question` dialog now has the web/CLI free-text "Other" choice.** `questionotherchoice.h` adds an Other radio plus text field per question; typing selects it, it defaults checked when options are empty, submit uses the trimmed field text, and all-blank answers cancel. `mainwindow.cpp` wires it into each question's button group. Tests in `test_question_option_wrap.cpp`.
