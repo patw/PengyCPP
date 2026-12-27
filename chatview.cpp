@@ -1087,7 +1087,8 @@ QString ChatView::convertMarkdownBlocks(const QString& html) const {
         }
 
         if (trimmed.isEmpty()) {
-            closeLists();
+            // A blank line makes a list "loose"; it does not end the list.
+            // Leave inUl/inOl open — the next non-list block or EOF closes it.
             closeBlockquote();
             out.append(rawLine);
             continue;

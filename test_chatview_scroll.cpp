@@ -97,6 +97,24 @@ int main(int argc, char** argv) {
                         "escaped label still renders");
     }
 
+    // ── Loose Markdown lists ──────────────────────────────────────────
+    // A blank line between items makes a list "loose"; it must not split
+    // into separate lists (each ordered list would restart at 1).
+    {
+        ChatView v;
+        const QString looseOrdered = v.testMarkdownToHtml("1. Red\n\n2. Green\n\n3. Blue");
+        requireEqual(QString::number(looseOrdered.count("<ol>")), "1", "loose ordered list is one <ol>");
+        requireEqual(QString::number(looseOrdered.count("<li>")), "3", "loose ordered list keeps all items");
+        requireContains(looseOrdered, "<li>Red</li>", "loose ordered item Red");
+        requireContains(looseOrdered, "<li>Green</li>", "loose ordered item Green");
+        requireContains(looseOrdered, "<li>Blue</li>", "loose ordered item Blue");
+        const QString looseUnordered = v.testMarkdownToHtml("- Red\n\n- Green");
+        requireEqual(QString::number(looseUnordered.count("<ul>")), "1", "loose unordered list is one <ul>");
+        requireEqual(QString::number(looseUnordered.count("<li>")), "2", "loose unordered list keeps all items");
+        const QString afterLoose = v.testMarkdownToHtml("1. Red\n\n2. Green\n\nafter");
+        requireContains(afterLoose, "</ol>\n<p>after</p>", "paragraph after loose ordered list closes it");
+    }
+
     // Inline images and attachment thumbnails open a larger, dismissible Qt preview.
     {
         QTemporaryDir temp;

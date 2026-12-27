@@ -2,6 +2,7 @@
 #include <QTimer>
 #include "toolconfirmdialog.h"
 #include "wrappingradio.h"
+#include "questionotherchoice.h"
 #include "chathistory.h"
 #include "chatview.h"
 #include "chatinput.h"
@@ -1524,6 +1525,7 @@ void MainWindow::handleQuestionRequest(TabSession* session, const QJsonObject& e
     layout->addWidget(header);
 
     QVector<QButtonGroup*> groups;
+    QVector<QuestionOtherChoice*> otherChoices;
     QScrollArea* scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     QWidget* scrollW = new QWidget;
@@ -1551,6 +1553,10 @@ void MainWindow::handleQuestionRequest(TabSession* session, const QJsonObject& e
             gl->addWidget(rb);
             if (oi == 0) rb->setChecked(true);
         }
+        auto* other = new QuestionOtherChoice(opts.isEmpty());
+        bg->addButton(other->radio(), opts.size());
+        gl->addWidget(other);
+        otherChoices.append(other);
         scrollL->addWidget(gb);
     }
     scrollL->addStretch();
@@ -1600,10 +1606,17 @@ void MainWindow::handleQuestionRequest(TabSession* session, const QJsonObject& e
     if (!current || current->worker != worker || !worker->isQuestionPending()) return;
     if (result == QDialog::Accepted) {
         QStringList answers;
-        for (auto* bg : groups) {
-            // WrappingRadio knows the separator it was built with; anything else in
-            // the group would not, so fall back to the whole text.
-            if (auto* wr = dynamic_cast<WrappingRadio*>(bg->checkedButton())) {
+        for (int qi = 0; qi < groups.size(); ++qi) {
+            QButtonGroup* bg = groups[qi];
+            QuestionOtherChoice* other =
+                qi < otherChoices.size() ? otherChoices[qi] : nullptr;
+            // Other is checked by its own radio/text field; its answer is the
+            // field text, not the "Other" label. Typing in the field selects it.
+            if (other && bg->checkedButton() == other->radio()) {
+                answers.append(other->answerText());
+            } else if (auto* wr = dynamic_cast<WrappingRadio*>(bg->checkedButton())) {
+                // WrappingRadio knows the separator it was built with; anything
+                // else in the group would not, so fall back to the whole text.
                 answers.append(wr->answerText());
             } else if (QAbstractButton* checked = bg->checkedButton()) {
                 answers.append(checked->text());
@@ -1611,7 +1624,11 @@ void MainWindow::handleQuestionRequest(TabSession* session, const QJsonObject& e
                 answers.append("");
             }
         }
-        worker->sendQuestionAnswers(answers);
+        bool anyAnswer = false;
+        for (const QString& answer : answers)
+            if (!answer.trimmed().isEmpty()) { anyAnswer = true; break; }
+        // An empty "Other" with nothing typed is not an answer (web parity).
+        worker->sendQuestionAnswers(anyAnswer ? answers : QStringList());
     } else {
         worker->sendQuestionAnswers(QStringList());
     }

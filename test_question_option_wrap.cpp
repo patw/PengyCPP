@@ -21,12 +21,14 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QRadioButton>
+#include <QButtonGroup>
 #include <QStyle>
 #include <QVBoxLayout>
 #include <QFontMetrics>
 #include <QTest>
 #include <iostream>
 #include "wrappingradio.h"
+#include "questionotherchoice.h"
 
 static int g_checks = 0;
 
@@ -190,6 +192,44 @@ int main(int argc, char** argv) {
         check(rb->textLabel()->x() >= indicator + gap,
               QString("label starts at %1, indicator+gap is %2")
                   .arg(rb->textLabel()->x()).arg(indicator + gap));
+        delete dlg;
+    }
+
+    // ── Free-text "Other" choice ─────────────────────────────────
+    {
+        QuestionOtherChoice other;
+        check(!other.radio()->isChecked(), "Other starts unchecked by default");
+        check(other.radio()->text() == QString("Other"), "Other radio is labelled Other");
+        check(!other.input()->placeholderText().isEmpty(), "Other has a text field placeholder");
+
+        other.input()->setText("  custom answer  ");
+        check(other.radio()->isChecked(), "typing in the field selects Other");
+        check(other.answerText() == QString("custom answer"),
+              "Other answer is the trimmed field text");
+
+        QuestionOtherChoice noOptions(true);
+        check(noOptions.radio()->isChecked(),
+              "Other is checked when there are no options");
+
+        QDialog* dlg = new QDialog;
+        auto* group = new QGroupBox("Pick");
+        auto* gl = new QVBoxLayout(group);
+        auto* first = new WrappingRadio("First");
+        auto* choice = new QuestionOtherChoice;
+        auto* bg = new QButtonGroup(dlg);
+        bg->addButton(first, 0);
+        bg->addButton(choice->radio(), 1);
+        first->setChecked(true);
+        gl->addWidget(first);
+        gl->addWidget(choice);
+        auto* outer = new QVBoxLayout(dlg);
+        outer->addWidget(group);
+        dlg->show();
+        check(QTest::qWaitForWindowExposed(dlg), "the dialog is exposed");
+        check(bg->checkedButton() == first, "model option is selected first");
+        choice->input()->setText("typed");
+        check(bg->checkedButton() == choice->radio(),
+              "typing selects Other inside the question's button group");
         delete dlg;
     }
 

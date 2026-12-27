@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Loose Markdown lists stay one list across blank lines.** A blank line between items made `ChatView::convertMarkdownBlocks()` close the open list (`closeLists()`), so blank-line-separated ordered items rendered as separate `<ol>` lists restarting at 1; the web `renderMd()` ordered/unordered regexes likewise only grouped contiguous lines. Both now keep list items together across blank lines. Tests cover loose ordered/unordered lists and paragraph-closes-list controls.
+- **The Qt `ask_user_question` dialog now has the web/CLI free-text "Other" choice.** `questionotherchoice.h` adds an Other radio plus text field per question; typing selects it, it defaults checked when options are empty, submit uses the trimmed field text, and all-blank answers cancel. `mainwindow.cpp` wires it into each question's button group. Tests in `test_question_option_wrap.cpp`.
+
 ## v1.18.4 — 2026-12-25
 
 - **A previous turn's settled markdown never leaks into the next turn's streaming bubble.** `ChatView::renderStreaming()` cached the settled-markdown prefix HTML across turns and never cleared it on bubble start, `streamDiscard`, `streamMarkIncomplete` or `clear()`: whenever `committed` was empty — the whole thinking phase, and the first paragraph before a blank line, heading or fence settles — the render still returned the previous turn's cached HTML beneath the live reasoning card. The cache is now cleared on every bubble-lifecycle transition (`streamAppend`/`streamAppendReasoning` on a new bubble, `streamDiscard`, `streamMarkIncomplete`, `clear`), and the cached HTML is emitted only when `committed` is non-empty.

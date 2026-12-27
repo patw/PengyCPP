@@ -754,14 +754,17 @@ function renderMd(raw) {
   // links
   s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, text, url) =>
     safeUrl(url) ? '<a href="' + url + '" target="_blank">' + text + '</a>' : '<a>' + text + '</a>');
-  // ordered lists
-  s = s.replace(/(?:^|\n)((?:\d+\.\s.+\n?)+)/g, (_, block) => {
-    const items = block.trim().split('\n').map(l => '<li>' + l.replace(/^\d+\.\s/, '') + '</li>');
+  // ordered lists — blank lines between items make a loose list, not a
+  // separate list per item (which would restart every item at 1).
+  s = s.replace(/(?:^|\n)((?:\d+\.\s.+(?:\n+[ \t]*\d+\.\s.+)*))/g, (_, block) => {
+    const items = block.trim().split('\n').map(l => l.trim()).filter(Boolean)
+      .map(l => '<li>' + l.replace(/^\d+\.\s/, '') + '</li>');
     return '\n\n<ol>' + items.join('') + '</ol>\n\n';
   });
-  // unordered lists (simple)
-  s = s.replace(/(?:^|\n)((?:- .+\n?)+)/g, (_, block) => {
-    const items = block.trim().split('\n').map(l => '<li>' + l.replace(/^- /, '') + '</li>');
+  // unordered lists (simple), same loose-list rule
+  s = s.replace(/(?:^|\n)((?:- .+(?:\n+[ \t]*- .+)*))/g, (_, block) => {
+    const items = block.trim().split('\n').map(l => l.trim()).filter(Boolean)
+      .map(l => '<li>' + l.replace(/^- /, '') + '</li>');
     return '\n\n<ul>' + items.join('') + '</ul>\n\n';
   });
   // paragraphs: block elements stand alone; the rest is wrapped, with single
